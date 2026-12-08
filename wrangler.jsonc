@@ -1,0 +1,22 @@
+{
+  "name": "kdp-geo-micro-api",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    "ALLOW_UNAUTHENTICATED_DEMO": "true",
+    "MAX_FETCH_BYTES": "524288"
+  }
+}

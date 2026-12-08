@@ -1,0 +1,28 @@
+{
+  "title": "KDP Preflight & AI-GEO Auditor Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "mode": {
+      "title": "Mode",
+      "type": "string",
+      "description": "Choose geo_audit for website llms.txt/robots/CSP auditing or kdp_preflight for batch book print specs.",
+      "enum": ["geo_audit", "kdp_preflight"],
+      "default": "geo_audit"
+    },
+    "startUrls": {
+      "title": "Target URLs (for geo_audit)",
+      "type": "array",
+      "description": "List of public websites to audit.",
+      "editor": "requestListSources",
+      "default": [{ "url": "https://useaitools.me/" }]
+    },
+    "kdpJobs": {
+      "title": "KDP Books (for kdp_preflight)",
+      "type": "array",
+      "description": "Optional batch list of { trim, pages, paper, interiorBleed, listPriceUsd } objects.",
+      "editor": "json",
+      "default": [{ "trim": "6x9", "pages": 200, "paper": "cream", "interiorBleed": true, "listPriceUsd": 14.99 }]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "actorSpecification": 1,
+  "name": "kdp-geo-micro-api",
+  "title": "KDP Preflight & AI-GEO / llms.txt Auditor",
+  "description": "Batch Amazon KDP cover wrap/bleed preflight + royalty calculator and streaming llms.txt / robots.txt AI-crawler / AdSense CSP technical auditor.",
+  "version": "1.0",
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "storages": {
+    "dataset": {
+      "actorSpecification": 1,
+      "title": "Audit Results",
+      "views": {
+        "overview": {
+          "title": "Overview",
+          "transformation": {
+            "fields": ["mode", "url", "score", "verdict", "issues"]
+          }
+        }
+      }
+    }
+  }
+}

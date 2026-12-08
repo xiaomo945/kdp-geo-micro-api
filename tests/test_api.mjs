@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { runApifyActor } from '../apify/main.mjs';
+import { OPENAPI_YAML } from '../src/openapiSpec.mjs';
+import { createHandler } from '../src/worker.mjs';
+
+function makeMockFetch(routes) {
+  return async (url) => {
+    const key = String(url);
+    if (!routes[key]) {
+      return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+    }
+    const spec = routes[key];
+    return new Response(spec.body || '', {
+      status: spec.status || 200,
+      headers: spec.headers || {},
+    });
+  };
+}
+
+test('GET /health and /openapi.yaml match repo openapi.yaml exactly', async () => {
+  const worker = createHandler();
+  const resHealth = await worker.fetch(new Request('https://api.example.com/health'), {
+    ALLOW_UNAUTHENTICATED_DEMO: 'true',
+  });
+  assert.equal(resHealth.status, 200);
+  const hJson = await resHealth.json();
+  assert.equal(hJson.ok, true);
+  assert.ok(hJson.endpoints.includes('POST /v1/geo/audit-url'));
+
+  const resYaml = await worker.fetch(new Request('https://api.example.com/openapi.yaml'));
+  assert.equal(resYaml.status, 200);
+  const servedYaml = (await resYaml.text()).trim();
+  const diskYaml = fs.readFileSync(path.resolve('openapi.yaml'), 'utf8').trim();
+  assert.equal(servedYaml, OPENAPI_YAML.trim());
+  assert.equal(servedYaml, diskYaml);
+});
+
+test('POST KDP routes return deterministic wrap specs, bleed audit verdicts, and royalties', async () => {
+  const worker = createHandler();
+  const env = { ALLOW_UNAUTHENTICATED_DEMO: 'true' };
+
+  const specRes = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/cover-wrap-spec', {
+      method: 'POST',
+      body: JSON.stringify({ trim: '6x9', pages: 200, paper: 'cream', interiorBleed: true }),
+    }),
+    env
+  );
+  assert.equal(specRes.status, 200);
+  const specJson = await specRes.json();
+  assert.equal(specJson.data.spine_in, 0.5);
+  assert.deepEqual(specJson.data.cover_wrap_px_300dpi, { width: 3825, height: 2775 });
+
+  const auditRes = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/bleed-gutter-audit', {
+      method: 'POST',
+      body: JSON.stringify({
+        actualWidthIn: 6.0,
+        actualHeightIn: 9.0,
+        trim: '6x9',
+        pages: 200,
+        interiorBleed: true,
+        insideMarginIn: 0.375,
+      }),
+    }),
+    env
+  );
+  assert.equal(auditRes.status, 200);
+  const auditJson = await auditRes.json();
+  assert.equal(auditJson.verdict, 'FAIL');
+  assert.equal(auditJson.issues.length, 2);
+
+  const royalRes = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/royalty-estimate', {
+      method: 'POST',
+      body: JSON.stringify({ trim: '6x9', pages: 200, paper: 'cream', listPriceUsd: 14.99 }),
+    }),
+    env
+  );
+  assert.equal(royalRes.status, 200);
+  const royalJson = await royalRes.json();
+  assert.equal(royalJson.data.print_cost_usd, 3.4);
+  assert.equal(royalJson.data.royalty_60pct_usd, 5.59);
+});
+
+test('POST /v1/geo/audit-url scores high on compliant sites and catches bot/CSP/llms issues', async () => {
+  const goodFetch = makeMockFetch({
+    'https://good.example.com/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: `<html><head><link rel="canonical" href="https://good.example.com/"><script type="application/ld+json">{"@type":"SoftwareApplication"}</script></head><body>ca-pub-2700548653982928</body></html>`,
+    },
+    'https://good.example.com/llms.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: '# Good Site\n\n- [Home](https://good.example.com/)\n- [Tools](https://good.example.com/tools/)\n- [Submit](https://good.example.com/submit/)\n',
+    },
+    'https://good.example.com/robots.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'User-agent: *\nAllow: /\n',
+    },
+  });
+
+  const goodWorker = createHandler({ fetchImpl: goodFetch });
+  const env = { ALLOW_UNAUTHENTICATED_DEMO: 'true' };
+
+  const resGood = await goodWorker.fetch(
+    new Request('https://api.example.com/v1/geo/audit-url', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://good.example.com/' }),
+    }),
+    env
+  );
+  assert.equal(resGood.status, 200);
+  const goodJson = await resGood.json();
+  assert.equal(goodJson.score, 100);
+  assert.equal(goodJson.htmlSignals.detectedAdsenseTag, true);
+  assert.equal(goodJson.llmsTxt.linkCount, 3);
+
+  const badFetch = makeMockFetch({
+    'https://bad.example.com/': {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html',
+        'Content-Security-Policy': "script-src 'self'",
+      },
+      body: '<html><head></head><body>No schema</body></html>',
+    },
+    'https://bad.example.com/robots.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'User-agent: GPTBot\nDisallow: /\n',
+    },
+  });
+  const badWorker = createHandler({ fetchImpl: badFetch });
+  const resBad = await badWorker.fetch(
+    new Request('https://api.example.com/v1/geo/audit-url', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://bad.example.com/' }),
+    }),
+    env
+  );
+  assert.equal(resBad.status, 200);
+  const badJson = await resBad.json();
+  assert.equal(badJson.score, 20);
+  assert.equal(badJson.robotsTxt.allowsGPTBot, false);
+  assert.equal(badJson.htmlSignals.hasBlockingCspHeader, true);
+  assert.equal(badJson.llmsTxt.present, false);
+});
+
+test('SSRF protection blocks loopback, metadata IP, non-HTTP protocols, private redirects, and oversized streams', async () => {
+  const redirectFetch = async (url) => {
+    if (String(url).startsWith('https://redir.example.com/')) {
+      return new Response('', {
+        status: 302,
+        headers: { Location: 'http://169.254.169.254/latest/meta-data/' },
+      });
+    }
+    return new Response('ok', { status: 200 });
+  };
+  const worker = createHandler({ fetchImpl: redirectFetch });
+  const env = { ALLOW_UNAUTHENTICATED_DEMO: 'true', MAX_FETCH_BYTES: '64' };
+
+  for (const blocked of [
+    'http://127.0.0.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1:8080/',
+    'http://[::1]/',
+    'file:///etc/passwd',
+    'https://redir.example.com/',
+  ]) {
+    const res = await worker.fetch(
+      new Request('https://api.example.com/v1/geo/audit-url', {
+        method: 'POST',
+        body: JSON.stringify({ url: blocked }),
+      }),
+      env
+    );
+    assert.equal(res.status, 400, `Expected 400 for ${blocked}, got ${res.status}`);
+  }
+
+  // Test bounded streaming cap
+  const bigStreamWorker = createHandler({
+    fetchImpl: async () => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('<html>' + 'A'.repeat(256) + '</html>'));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    },
+  });
+  const bigRes = await bigStreamWorker.fetch(
+    new Request('https://api.example.com/v1/geo/audit-url', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://big.example.com/', checkLlmsTxt: false, checkRobots: false }),
+    }),
+    { ALLOW_UNAUTHENTICATED_DEMO: 'true', MAX_FETCH_BYTES: '64' }
+  );
+  assert.equal(bigRes.status, 200);
+  const bigJson = await bigRes.json();
+  assert.equal(bigJson.truncatedHtml, true);
+});
+
+test('RapidAPI shared secret enforcement uses constant-time comparison and blocks unauthorized requests', async () => {
+  const worker = createHandler();
+  const env = { RAPIDAPI_PROXY_SECRET: 'super-secret-token-xyz' };
+
+  const resNoHdr = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/cover-wrap-spec', {
+      method: 'POST',
+      body: JSON.stringify({ pages: 200 }),
+    }),
+    env
+  );
+  assert.equal(resNoHdr.status, 401);
+
+  const resWrong = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/cover-wrap-spec', {
+      method: 'POST',
+      headers: { 'X-RapidAPI-Proxy-Secret': 'wrong-token' },
+      body: JSON.stringify({ pages: 200 }),
+    }),
+    env
+  );
+  assert.equal(resWrong.status, 401);
+
+  const resRight = await worker.fetch(
+    new Request('https://api.example.com/v1/kdp/cover-wrap-spec', {
+      method: 'POST',
+      headers: { 'X-RapidAPI-Proxy-Secret': 'super-secret-token-xyz' },
+      body: JSON.stringify({ pages: 200 }),
+    }),
+    env
+  );
+  assert.equal(resRight.status, 200);
+});
+
+test('Apify Actor runner writes clean dataset output locally', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdp-geo-apify-'));
+  const rows = await runApifyActor({
+    input: { mode: 'kdp_preflight', kdpJobs: [{ trim: '6x9', pages: 200, paper: 'cream', listPriceUsd: 14.99 }] },
+    storageDir: tmpDir,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].spec.spine_in, 0.5);
+  assert.equal(rows[0].royalty.royalty_60pct_usd, 5.59);
+  assert.ok(fs.existsSync(path.join(tmpDir, 'datasets', 'default', '000000001.json')));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
