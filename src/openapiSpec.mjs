@@ -1,8 +1,8 @@
 export const OPENAPI_YAML = `openapi: 3.1.0
 info:
-  title: KDP Preflight, Spine & AI-GEO Auditor Micro-API
-  version: 1.0.0
-  description: Deterministic Amazon KDP paperback cover dimensions, 300-DPI bleed box preflight audit, US printing royalty calculator, and streaming llms.txt / AI-GEO / AdSense CSP technical site readiness auditor.
+  title: KDP Preflight, Spine, AI-GEO & EU AI Act Article 50 Auditor Micro-API
+  version: 1.1.0
+  description: Deterministic Amazon KDP paperback cover dimensions, 300-DPI bleed box preflight audit, US printing royalty calculator, and streaming llms.txt / AI-GEO / AdSense CSP / EU AI Act Article 50 site readiness auditor.
   license:
     name: MIT
     url: https://github.com/xiaomo945/kdp-geo-micro-api/blob/main/LICENSE
@@ -86,7 +86,7 @@ paths:
   /v1/geo/audit-url:
     post:
       operationId: auditSiteGeoReadiness
-      summary: Audit a public URL for llms.txt, AI bot rules, JSON-LD, canonical, and AdSense CSP blockers
+      summary: Audit a public URL for llms.txt, AI bot rules, JSON-LD, canonical, AdSense CSP blockers, and passive Article 50 provenance signals
       requestBody:
         required: true
         content:
@@ -102,5 +102,22 @@ paths:
                 timeoutMs: { type: integer, minimum: 500, maximum: 8000, default: 5000 }
       responses:
         "200":
-          description: Structured GEO, SEO, and monetization readiness score
+          description: Structured GEO, SEO, Article 50, and monetization readiness score
+  /v1/geo/article50-audit:
+    post:
+      operationId: auditArticle50Compliance
+      summary: Audit a public URL for EU AI Act Article 50 machine-readable disclosure meta tags, transparency DOM markers, and IPTC/C2PA provenance signals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+                timeoutMs: { type: integer, minimum: 500, maximum: 8000, default: 5000 }
+      responses:
+        "200":
+          description: EU AI Act Article 50 compliance score, verdict, and actionable recommendations
 `;

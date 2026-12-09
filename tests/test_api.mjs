@@ -30,6 +30,7 @@ test('GET /health and /openapi.yaml match repo openapi.yaml exactly', async () =
   const hJson = await resHealth.json();
   assert.equal(hJson.ok, true);
   assert.ok(hJson.endpoints.includes('POST /v1/geo/audit-url'));
+  assert.ok(hJson.endpoints.includes('POST /v1/geo/article50-audit'));
 
   const resYaml = await worker.fetch(new Request('https://api.example.com/openapi.yaml'));
   assert.equal(resYaml.status, 200);
@@ -252,5 +253,83 @@ test('Apify Actor runner writes clean dataset output locally', async () => {
   assert.equal(rows[0].spec.spine_in, 0.5);
   assert.equal(rows[0].royalty.royalty_60pct_usd, 5.59);
   assert.ok(fs.existsSync(path.join(tmpDir, 'datasets', 'default', '000000001.json')));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('POST /v1/geo/article50-audit and Apify article50_audit/geo_audit modes evaluate EU AI Act Article 50 readiness', async () => {
+  const fetchStub = makeMockFetch({
+    'https://ai.example.com/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: `<!doctype html><html><head>
+        <link rel="canonical" href="https://ai.example.com/">
+        <meta name="ai-disclosure" content="assisted" />
+        <meta name="ai-provenance-standard" content="eu-ai-act-article-50;iptc-trainedAlgorithmicMedia" />
+        <script type="application/ld+json">{"@type":"WebPage","digitalSourceType":"http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"}</script>
+      </head><body>
+        <aside class="uat-ai-disclosure" data-article-50="true">AI-Assisted Content</aside>
+      </body></html>`,
+    },
+    'https://plain.example.com/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: '<html><head></head><body>Plain HTML without AI provenance signals</body></html>',
+    },
+  });
+
+  const worker = createHandler({ fetchImpl: fetchStub });
+  const env = { ALLOW_UNAUTHENTICATED_DEMO: 'true' };
+
+  const resCompliant = await worker.fetch(
+    new Request('https://api.example.com/v1/geo/article50-audit', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://ai.example.com/' }),
+    }),
+    env
+  );
+  assert.equal(resCompliant.status, 200);
+  const compliantJson = await resCompliant.json();
+  assert.equal(compliantJson.score, 100);
+  assert.equal(compliantJson.verdict, 'PASS');
+  assert.equal(compliantJson.article50.detected, true);
+  assert.equal(compliantJson.article50.metaDisclosure, 'assisted');
+  assert.equal(compliantJson.article50.domDisclosure, true);
+  assert.equal(compliantJson.article50.iptcTrainedAlgorithmicMedia, true);
+
+  const resMissing = await worker.fetch(
+    new Request('https://api.example.com/v1/geo/article50-audit', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://plain.example.com/' }),
+    }),
+    env
+  );
+  assert.equal(resMissing.status, 200);
+  const missingJson = await resMissing.json();
+  assert.equal(missingJson.score, 20);
+  assert.equal(missingJson.verdict, 'MISSING');
+  assert.equal(missingJson.article50.detected, false);
+
+  const resBlocked = await worker.fetch(
+    new Request('https://api.example.com/v1/geo/article50-audit', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'http://127.0.0.1/' }),
+    }),
+    env
+  );
+  assert.equal(resBlocked.status, 400);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdp-article50-apify-'));
+  const rows = await runApifyActor({
+    input: {
+      mode: 'article50_audit',
+      maxUrls: 1,
+      startUrls: [{ url: 'https://ai.example.com/' }, { url: 'https://plain.example.com/' }],
+    },
+    storageDir: tmpDir,
+    fetchImpl: fetchStub,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].verdict, 'PASS');
+  assert.equal(rows[0].article50Detected, true);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

@@ -287,6 +287,54 @@ export function parseHtmlSignals(html, finalUrl, responseHeaders) {
   };
 }
 
+function extractMetaTagContent(html, attrName, attrValue) {
+  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reA = new RegExp(`<meta[^>]+${attrName}=["']${escaped}["'][^>]*content=["']([^"']*)["']`, 'i');
+  const reB = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*${attrName}=["']${escaped}["']`, 'i');
+  const match = html.match(reA) || html.match(reB);
+  return match ? match[1].trim() : null;
+}
+
+export function parseArticle50Signals(html, responseHeaders) {
+  const body = String(html || '');
+  const metaDisclosure =
+    extractMetaTagContent(body, 'name', 'ai-disclosure') ||
+    extractMetaTagContent(body, 'property', 'article:ai_disclosure') ||
+    null;
+  const provenanceStandard =
+    extractMetaTagContent(body, 'name', 'ai-provenance-standard') ||
+    extractMetaTagContent(body, 'name', 'c2pa') ||
+    null;
+
+  const domDisclosure = /data-article-50=["']true["']|class=["'][^"']*uat-ai-disclosure[^"']*["']|EU AI Act Art\.?\s*50/i.test(body);
+  const iptcTrainedAlgorithmicMedia = /trainedAlgorithmicMedia|digitalSourceType/i.test(body);
+  const c2paReference = /\bc2pa\b|ContentCredentials|contentcredentials\.org/i.test(body);
+
+  const robotsHeader = responseHeaders?.get?.('x-robots-tag') || '';
+  const robotsMeta = extractMetaTagContent(body, 'name', 'robots') || '';
+  const noaiDirective = /\bnoai\b|\bnoimageai\b/i.test(`${robotsHeader} ${robotsMeta}`);
+
+  const signals = [];
+  if (metaDisclosure) signals.push(`meta:ai-disclosure=${metaDisclosure}`);
+  if (provenanceStandard) signals.push(`meta:ai-provenance-standard=${provenanceStandard}`);
+  if (domDisclosure) signals.push('dom:article-50-disclosure');
+  if (iptcTrainedAlgorithmicMedia) signals.push('iptc:trainedAlgorithmicMedia');
+  if (c2paReference) signals.push('provenance:c2pa');
+  if (noaiDirective) signals.push('robots:noai');
+
+  return {
+    detected: signals.length > 0,
+    metaDisclosure,
+    provenanceStandard,
+    domDisclosure,
+    iptcTrainedAlgorithmicMedia,
+    c2paReference,
+    noaiDirective,
+    signals,
+    inspector_url: 'https://useaiimage.com/',
+  };
+}
+
 export async function auditSiteGeo(
   {
     url,
@@ -327,6 +375,7 @@ export async function auditSiteGeo(
     : null;
 
   const htmlSignals = parseHtmlSignals(pageFetch.text, pageFetch.finalUrl, pageFetch.response.headers);
+  const article50 = parseArticle50Signals(pageFetch.text, pageFetch.response.headers);
 
   let score = 0;
   const recommendations = [];
@@ -387,7 +436,66 @@ export async function auditSiteGeo(
     ...(llmsTxt ? { llmsTxt } : {}),
     ...(robotsTxt ? { robotsTxt } : {}),
     htmlSignals,
+    article50,
     recommendations,
     generator_tool_url: 'https://useaitools.me/tools/llms-txt-generator/',
+  };
+}
+
+export async function auditArticle50Compliance(
+  { url, timeoutMs = DEFAULT_TIMEOUT_MS },
+  { fetchImpl = fetch, maxBytes = DEFAULT_MAX_FETCH_BYTES } = {}
+) {
+  const target = validatePublicTargetUrl(url);
+  const pageFetch = await safeFetch(target.toString(), { timeoutMs, maxBytes, fetchImpl });
+  const htmlSignals = parseHtmlSignals(pageFetch.text, pageFetch.finalUrl, pageFetch.response.headers);
+  const article50 = parseArticle50Signals(pageFetch.text, pageFetch.response.headers);
+
+  let score = 0;
+  const recommendations = [];
+
+  if (pageFetch.response.status >= 200 && pageFetch.response.status < 300) score += 20;
+  else recommendations.push(`Target URL returned HTTP ${pageFetch.response.status}; ensure 200 OK before auditing.`);
+
+  if (article50.metaDisclosure || article50.provenanceStandard) {
+    score += 30;
+  } else {
+    recommendations.push('Missing machine-readable <meta name="ai-disclosure"> or <meta name="ai-provenance-standard"> tag for EU AI Act Article 50.');
+  }
+
+  if (article50.domDisclosure) {
+    score += 25;
+  } else {
+    recommendations.push('Add a visible Article 50 transparency block (e.g. WordPress shortcode [ai_disclosure]) on AI-assisted/generated pages.');
+  }
+
+  if (article50.iptcTrainedAlgorithmicMedia || article50.c2paReference) {
+    score += 15;
+  } else {
+    recommendations.push('Include IPTC DigitalSourceType (trainedAlgorithmicMedia) / C2PA provenance metadata; verify image bytes at https://useaiimage.com/.');
+  }
+
+  if (htmlSignals.canonicalMatchesOrigin || article50.noaiDirective) {
+    score += 10;
+  } else {
+    recommendations.push('Add a canonical URL matching site origin or explicit AI crawler directives.');
+  }
+
+  const verdict = score >= 60 ? 'PASS' : score >= 30 ? 'REVIEW' : 'MISSING';
+  if (recommendations.length === 0) {
+    recommendations.push('EU AI Act Article 50 HTML, meta, and provenance signals verified.');
+  }
+
+  return {
+    auditedUrl: pageFetch.finalUrl,
+    httpStatus: pageFetch.response.status,
+    score: Math.max(0, Math.min(100, score)),
+    verdict,
+    truncatedHtml: pageFetch.truncated,
+    article50,
+    canonicalMatchesOrigin: htmlSignals.canonicalMatchesOrigin,
+    recommendations,
+    inspector_tool_url: 'https://useaiimage.com/',
+    wp_plugin_url: 'https://github.com/xiaomo945/useaitools-llms-txt-geo',
   };
 }

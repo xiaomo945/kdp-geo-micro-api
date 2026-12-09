@@ -1,21 +1,37 @@
 {
-  "title": "KDP Preflight & AI-GEO Auditor Input",
+  "title": "KDP Preflight, AI-GEO & EU AI Act Article 50 Auditor Input",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "mode": {
       "title": "Mode",
       "type": "string",
-      "description": "Choose geo_audit for website llms.txt/robots/CSP auditing or kdp_preflight for batch book print specs.",
-      "enum": ["geo_audit", "kdp_preflight"],
+      "description": "Choose geo_audit (llms.txt/robots/CSP + Article 50 signals), article50_audit (EU AI Act Article 50 compliance focus), or kdp_preflight (batch book print specs).",
+      "enum": ["geo_audit", "article50_audit", "kdp_preflight"],
       "default": "geo_audit"
     },
     "startUrls": {
-      "title": "Target URLs (for geo_audit)",
+      "title": "Target URLs (for geo_audit / article50_audit)",
       "type": "array",
-      "description": "List of public websites to audit.",
+      "description": "List of public http(s) URLs to audit.",
       "editor": "requestListSources",
       "default": [{ "url": "https://useaitools.me/" }]
+    },
+    "maxUrls": {
+      "title": "Max URLs per run",
+      "type": "integer",
+      "description": "Upper cap (1-100) on URLs audited in a single pay-per-result Actor run.",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 25
+    },
+    "timeoutMs": {
+      "title": "Per-Request Timeout (ms)",
+      "type": "integer",
+      "description": "Upstream fetch timeout in milliseconds (500-8000).",
+      "minimum": 500,
+      "maximum": 8000,
+      "default": 5000
     },
     "kdpJobs": {
       "title": "KDP Books (for kdp_preflight)",

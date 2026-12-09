@@ -1,5 +1,5 @@
 import { timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
-import { auditSiteGeo } from './geoAuditor.mjs';
+import { auditArticle50Compliance, auditSiteGeo } from './geoAuditor.mjs';
 import {
   auditPdfBleedAndGutter,
   computeCoverWrapSpec,
@@ -77,7 +77,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return jsonResponse({
             ok: true,
             service: 'kdp-geo-micro-api',
-            version: '1.0.0',
+            version: '1.1.0',
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
@@ -85,11 +85,13 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               'POST /v1/kdp/bleed-gutter-audit',
               'POST /v1/kdp/royalty-estimate',
               'POST /v1/geo/audit-url',
+              'POST /v1/geo/article50-audit',
             ],
             web_tools: {
               kdp_spine_calc: 'https://kdp-spine-calc.pages.dev/',
               kdp_autofixer: 'https://kdp.useaitools.net/',
               llms_txt_generator: 'https://useaitools.me/tools/llms-txt-generator/',
+              article50_inspector: 'https://useaiimage.com/',
             },
           });
         }
@@ -143,6 +145,15 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             return jsonResponse({ ok: false, error: 'url is required.' }, 400);
           }
           const report = await auditSiteGeo(body, { fetchImpl, maxBytes });
+          return jsonResponse({ ok: true, ...report });
+        }
+
+        if (url.pathname === '/v1/geo/article50-audit') {
+          const body = await readJsonBody(request);
+          if (!body.url) {
+            return jsonResponse({ ok: false, error: 'url is required.' }, 400);
+          }
+          const report = await auditArticle50Compliance(body, { fetchImpl, maxBytes });
           return jsonResponse({ ok: true, ...report });
         }
 

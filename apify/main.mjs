@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { auditSiteGeo } from '../src/geoAuditor.mjs';
+import { auditArticle50Compliance, auditSiteGeo } from '../src/geoAuditor.mjs';
 import { computeCoverWrapSpec, estimateUsPaperbackRoyalty } from '../src/kdpMath.mjs';
 
 export async function runApifyActor({ input, storageDir = path.resolve('storage'), fetchImpl = fetch } = {}) {
@@ -18,16 +18,50 @@ export async function runApifyActor({ input, storageDir = path.resolve('storage'
   }
 
   const mode = payload.mode || (Array.isArray(payload.startUrls) ? 'geo_audit' : 'kdp_preflight');
+  const maxUrls = Math.max(1, Math.min(100, Number(payload.maxUrls) || 25));
+  const timeoutMs = Math.max(500, Math.min(8000, Number(payload.timeoutMs) || 5000));
   const results = [];
 
-  if (mode === 'geo_audit') {
-    const urls = (payload.startUrls || []).map((entry) => (typeof entry === 'string' ? entry : entry?.url)).filter(Boolean);
+  if (mode === 'geo_audit' || mode === 'article50_audit') {
+    const urls = (payload.startUrls || [])
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.url))
+      .filter(Boolean)
+      .slice(0, maxUrls);
+
     for (const url of urls) {
       try {
-        const res = await auditSiteGeo({ url }, { fetchImpl });
-        results.push({ mode: 'geo_audit', ...res });
+        if (mode === 'article50_audit') {
+          const res = await auditArticle50Compliance({ url, timeoutMs }, { fetchImpl });
+          results.push({
+            mode: 'article50_audit',
+            url: res.auditedUrl,
+            article50Detected: Boolean(res.article50?.detected),
+            issues: res.recommendations,
+            ...res,
+          });
+        } else {
+          const res = await auditSiteGeo({ url, timeoutMs }, { fetchImpl });
+          const verdict = res.score >= 80 ? 'PASS' : res.score >= 50 ? 'REVIEW' : 'FAIL';
+          results.push({
+            mode: 'geo_audit',
+            url: res.auditedUrl,
+            verdict,
+            article50Detected: Boolean(res.article50?.detected),
+            issues: res.recommendations,
+            ...res,
+          });
+        }
       } catch (err) {
-        results.push({ mode: 'geo_audit', url, ok: false, error: err instanceof Error ? err.message : String(err) });
+        results.push({
+          mode,
+          url,
+          ok: false,
+          score: 0,
+          verdict: 'ERROR',
+          article50Detected: false,
+          issues: [err instanceof Error ? err.message : String(err)],
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
   } else {

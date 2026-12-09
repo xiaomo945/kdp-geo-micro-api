@@ -1,7 +1,7 @@
 {
   "name": "kdp-geo-micro-api",
-  "version": "1.0.0",
-  "description": "Zero-dependency Cloudflare Workers & Apify Actor Micro-API for deterministic Amazon KDP paperback preflight/royalty calculations and streaming llms.txt / AI-GEO / AdSense CSP site audits.",
+  "version": "1.1.0",
+  "description": "Zero-dependency Cloudflare Workers & Apify Actor Micro-API for deterministic Amazon KDP paperback preflight/royalty calculations and streaming llms.txt / AI-GEO / EU AI Act Article 50 site audits.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://kdp-spine-calc.pages.dev/",
