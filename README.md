@@ -51,10 +51,11 @@ Ready for RapidAPI / Postman import: [`openapi.yaml`](./openapi.yaml) (`GET /ope
 ## Related Open-Core & Tools
 
 - **WordPress Plugin (`/llms.txt` + `[ai_disclosure]` Article 50 Shortcode)**: [`xiaomo945/useaitools-llms-txt-geo`](https://github.com/xiaomo945/useaitools-llms-txt-geo)
-- **EU AI Act Article 50 Provenance Inspector**: [useaiimage.com](https://useaiimage.com/)
+- **EU AI Act Article 50 Provenance Inspector**: [useaiimage.com/article-50-ai-provenance/](https://useaiimage.com/article-50-ai-provenance/)
+- **EU GPSR Compliance Label & Manual Generator**: [useaitools.me/tools/eu-gpsr-label-generator/](https://useaitools.me/tools/eu-gpsr-label-generator/)
 - **MCP Server (zero-config)**: `npx -y github:xiaomo945/kdp-preflight-mcp` ([GitHub](https://github.com/xiaomo945/kdp-preflight-mcp))
 - **Free KDP Spine Web Blueprint**: [kdp-spine-calc.pages.dev](https://kdp-spine-calc.pages.dev/)
-- **Browser PDF Bleed Auto-Fixer**: [kdp.useaitools.net](https://kdp.useaitools.net/)
+- **Browser PDF Bleed Auto-Fixer & Creator Portal**: [kdp.useaitools.net](https://kdp.useaitools.net/) · [tryouraitools.com](https://tryouraitools.com/)
 
 ## License
 
