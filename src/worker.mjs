@@ -1,5 +1,10 @@
 import { timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
-import { auditArticle50Compliance, auditSiteGeo, extractStructuredSignals } from './geoAuditor.mjs';
+import {
+  auditArticle50Compliance,
+  auditSiteGeo,
+  extractStructuredSignals,
+  runPublicGeoQuickCheck,
+} from './geoAuditor.mjs';
 import {
   auditPdfBleedAndGutter,
   computeCoverWrapSpec,
@@ -11,16 +16,58 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-RapidAPI-Proxy-Secret, Authorization',
+  'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
 };
 
-function jsonResponse(payload, status = 200) {
+const fallbackDailyRateMap = new Map();
+
+function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload, null, 2), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
       ...CORS_HEADERS,
+      ...extraHeaders,
     },
   });
+}
+
+async function sha256ShortHex(input) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(input || '')));
+  return Array.from(new Uint8Array(digest).slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function checkAndIncrementPublicRateLimit(request, env, now = new Date()) {
+  const limit = Math.max(1, Number.parseInt(env?.PUBLIC_GEO_DAILY_LIMIT || '10', 10) || 10);
+  const ip =
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'anonymous';
+  const ipHash = await sha256ShortHex(ip);
+  const day = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+  const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0)).toISOString();
+  const key = `geoqc:${ipHash}:${day}`;
+
+  let current = 0;
+  if (env?.RATE_LIMIT_KV) {
+    current = Number.parseInt((await env.RATE_LIMIT_KV.get(key)) || '0', 10) || 0;
+  } else {
+    current = fallbackDailyRateMap.get(key) || 0;
+  }
+
+  if (current >= limit) {
+    return { allowed: false, limit, remaining: 0, used: current, resetAt };
+  }
+
+  const next = current + 1;
+  if (env?.RATE_LIMIT_KV) {
+    await env.RATE_LIMIT_KV.put(key, String(next), { expirationTtl: 48 * 60 * 60 });
+  } else {
+    fallbackDailyRateMap.set(key, next);
+  }
+
+  return { allowed: true, limit, remaining: Math.max(0, limit - next), used: next, resetAt };
 }
 
 async function verifySecretTimingSafe(provided, expected) {
@@ -86,6 +133,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
+              'POST /v1/public/geo-quick-check',
+              'GET /v1/public/geo-quick-check?domain=example.com',
               'POST /v1/kdp/cover-wrap-spec',
               'POST /v1/kdp/bleed-gutter-audit',
               'POST /v1/kdp/royalty-estimate',
@@ -110,6 +159,55 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               ...CORS_HEADERS,
             },
           });
+        }
+
+        if (url.pathname === '/v1/public/geo-quick-check') {
+          if (request.method !== 'POST' && request.method !== 'GET') {
+            return jsonResponse({ ok: false, error: 'Method Not Allowed. Use POST or GET.' }, 405);
+          }
+          let domainInput = '';
+          if (request.method === 'GET') {
+            domainInput = url.searchParams.get('domain') || url.searchParams.get('url') || '';
+          } else {
+            const body = await readJsonBody(request);
+            domainInput = body.domain || body.url || '';
+          }
+          if (!String(domainInput).trim()) {
+            return jsonResponse({ ok: false, error: 'domain is required (e.g. {"domain":"acme.ai"}).' }, 400);
+          }
+
+          const rl = await checkAndIncrementPublicRateLimit(request, env);
+          const rlHeaders = {
+            'X-RateLimit-Limit': String(rl.limit),
+            'X-RateLimit-Remaining': String(rl.remaining),
+            'X-RateLimit-Reset': rl.resetAt,
+          };
+          if (!rl.allowed) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: 'RATE_LIMIT_EXCEEDED',
+                message: `Daily free GEO quick-check limit (${rl.limit}/day) reached. Resets at ${rl.resetAt}. Need a full B2B GEO Sprint audit? Visit https://useaitools.me/advertise/`,
+                rateLimit: { limit: rl.limit, remaining: 0, resetAt: rl.resetAt },
+              },
+              429,
+              rlHeaders,
+            );
+          }
+
+          const report = await runPublicGeoQuickCheck(domainInput, {
+            fetchImpl,
+            maxBytes: Math.min(Number(env?.MAX_FETCH_BYTES) || 524288, 262144),
+          });
+          return jsonResponse(
+            {
+              ok: true,
+              ...report,
+              rateLimit: { limit: rl.limit, remaining: rl.remaining, resetAt: rl.resetAt },
+            },
+            200,
+            rlHeaders,
+          );
         }
 
         if (url.pathname.startsWith('/v1/')) {

@@ -421,3 +421,112 @@ test('POST /v1/geo/structured-extract and Apify PPE billing + eventChargeLimitRe
   assert.ok(ppeSummary.totalEstimatedUsd > 0);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('POST & GET /v1/public/geo-quick-check runs 5 real GEO checks with Soft-404 detection and 10/day IP limit', async () => {
+  const routes = {
+    'https://acme.ai/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: `<!doctype html><html><head>
+        <script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"Acme"},{"@type":"SoftwareApplication","name":"Acme AI"}]}</script>
+      </head><body><h1>Acme AI</h1></body></html>`,
+    },
+    'https://acme.ai/robots.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'User-agent: *\nAllow: /\nUser-agent: GPTBot\nAllow: /',
+    },
+    'https://acme.ai/llms.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: '# Acme AI\n- [Docs](https://acme.ai/docs)\n- [Pricing](https://acme.ai/pricing)\n- [API](https://acme.ai/api)\n',
+    },
+    'https://acme.ai/llms-full.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: '<!doctype html><html><body>404 Page Not Found SPA Fallback</body></html>',
+    },
+    'https://acme.ai/pricing': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: '<html><body><h1>Pricing</h1><p>Starter $49/mo · Team $149/month</p></body></html>',
+    },
+  };
+  const fetchStub = async (url) => {
+    const hit = routes[String(url)];
+    if (!hit) return new Response('Not Found', { status: 404 });
+    return new Response(hit.body, { status: hit.status, headers: hit.headers });
+  };
+
+  const kvStore = new Map();
+  const mockKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvStore.set(k, String(v)); },
+  };
+  const env = {
+    ALLOW_UNAUTHENTICATED_DEMO: 'false',
+    PUBLIC_GEO_DAILY_LIMIT: '2',
+    RATE_LIMIT_KV: mockKv,
+  };
+
+  const worker = createHandler({ fetchImpl: fetchStub });
+
+  // 1. POST without RapidAPI secret succeeds publicly with CORS + 5 checks
+  const r1 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-quick-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.42' },
+      body: JSON.stringify({ domain: 'acme.ai' }),
+    }),
+    env,
+  );
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal(r1.headers.get('X-RateLimit-Remaining'), '1');
+  const b1 = await r1.json();
+  assert.equal(b1.ok, true);
+  assert.equal(b1.domain, 'acme.ai');
+  assert.equal(b1.checks.robotsTxt.status, 'pass');
+  assert.equal(b1.checks.llmsTxt.status, 'pass');
+  assert.equal(b1.checks.llmsTxt.soft404, false);
+  assert.equal(b1.checks.llmsFullTxt.status, 'fail');
+  assert.equal(b1.checks.llmsFullTxt.soft404, true);
+  assert.equal(b1.checks.jsonLdGraph.status, 'pass');
+  assert.equal(b1.checks.jsonLdGraph.hasGraph, true);
+  assert.equal(b1.checks.pricingSsr.status, 'pass');
+  assert.equal(b1.score, 80);
+
+  // 2. GET ?domain=acme.ai uses 2nd quota slot
+  const r2 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-quick-check?domain=acme.ai', {
+      method: 'GET',
+      headers: { 'cf-connecting-ip': '198.51.100.42' },
+    }),
+    env,
+  );
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get('X-RateLimit-Remaining'), '0');
+
+  // 3. 3rd request same IP returns 429 RATE_LIMIT_EXCEEDED
+  const r3 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-quick-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.42' },
+      body: JSON.stringify({ domain: 'acme.ai' }),
+    }),
+    env,
+  );
+  assert.equal(r3.status, 429);
+  assert.equal((await r3.json()).error, 'RATE_LIMIT_EXCEEDED');
+
+  // 4. SSRF private IP still blocked
+  const rSsrf = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-quick-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.99' },
+      body: JSON.stringify({ domain: '127.0.0.1' }),
+    }),
+    env,
+  );
+  assert.equal(rSsrf.status, 400);
+});

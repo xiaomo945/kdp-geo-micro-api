@@ -15,8 +15,16 @@
       "head_sampling_rate": 0.1
     }
   },
+  "kv_namespaces": [
+    {
+      "binding": "RATE_LIMIT_KV",
+      "id": "1dd35bf0cb274766a4f786871c38312e",
+      "preview_id": "1d6303d60ee94d3dac546e07069f2adb"
+    }
+  ],
   "vars": {
     "ALLOW_UNAUTHENTICATED_DEMO": "false",
-    "MAX_FETCH_BYTES": "524288"
+    "MAX_FETCH_BYTES": "524288",
+    "PUBLIC_GEO_DAILY_LIMIT": "10"
   }
 }

@@ -540,3 +540,269 @@ export async function extractStructuredSignals(
     truncatedHtml: pageFetch.truncated,
   };
 }
+
+function isSoft404PlainText(fetchRes) {
+  if (!fetchRes || !fetchRes.response?.ok) return false;
+  const ct = (fetchRes.response.headers.get('content-type') || '').toLowerCase();
+  const sample = String(fetchRes.text || '').trim().slice(0, 512).toLowerCase();
+  if (ct.includes('text/html') || sample.startsWith('<!doctype html') || sample.startsWith('<html')) {
+    return true;
+  }
+  return false;
+}
+
+function inspectJsonLdBlocks(html) {
+  const body = String(html || '');
+  const types = [];
+  let hasGraph = false;
+  for (const match of body.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed['@graph'])) {
+        hasGraph = true;
+      }
+      const items = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.['@graph'])
+          ? parsed['@graph']
+          : [parsed];
+      for (const item of items) {
+        if (item && item['@type']) {
+          if (Array.isArray(item['@type'])) types.push(...item['@type'].map(String));
+          else types.push(String(item['@type']));
+        }
+      }
+    } catch {
+      // Ignore malformed third-party JSON-LD cleanly.
+    }
+  }
+  return { hasGraph, types: [...new Set(types)] };
+}
+
+function inspectPricingSsr(html, httpStatus) {
+  const raw = String(html || '');
+  const visibleText = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const priceMatches = visibleText.match(/(?:\$|USD\s*|€|£)\s?\d{1,4}(?:,\d{3})*(?:\.\d{2})?(?:\s*(?:\/|\bper\b)\s*(?:mo|month|yr|year|seat|user))?/gi) || [];
+  const hasCadence = /\b(?:per month|\/mo|\/month|per year|\/yr|annually|monthly|starter|pro|enterprise|free tier)\b/i.test(visibleText);
+  const hasExplicitPrice = priceMatches.length > 0;
+  const hasContactSalesOnly = !hasExplicitPrice && /\b(?:contact sales|book a demo|request pricing|custom pricing)\b/i.test(visibleText);
+  const hasJsOnlyShellRisk = visibleText.length < 250 && /<div[^>]+id=["'](?:root|app|__next)["']/i.test(raw);
+
+  const signals = [];
+  if (hasExplicitPrice) signals.push(`ssr_prices:${priceMatches.slice(0, 4).join(', ')}`);
+  if (hasCadence) signals.push('billing_cadence_visible');
+  if (hasContactSalesOnly) signals.push('opaque_contact_sales_only');
+  if (hasJsOnlyShellRisk) signals.push('spa_empty_shell_risk');
+
+  return {
+    detected: Boolean(httpStatus >= 200 && httpStatus < 300 && hasExplicitPrice && hasCadence),
+    partial: Boolean(httpStatus >= 200 && httpStatus < 300 && (hasExplicitPrice || hasCadence)),
+    hasExplicitPrice,
+    hasCadence,
+    hasContactSalesOnly,
+    hasJsOnlyShellRisk,
+    signals,
+  };
+}
+
+export function normalizeDomainToOrigin(rawInput) {
+  let clean = String(rawInput || '').trim();
+  if (!clean) {
+    throw new Error('domain is required (e.g. "acme.ai").');
+  }
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+  const parsed = validatePublicTargetUrl(clean);
+  return {
+    domain: parsed.hostname.toLowerCase(),
+    origin: parsed.origin,
+  };
+}
+
+export async function runPublicGeoQuickCheck(
+  rawDomainOrUrl,
+  { fetchImpl = fetch, timeoutMs = 4500, maxBytes = 262144 } = {}
+) {
+  const startedAt = Date.now();
+  const { domain, origin } = normalizeDomainToOrigin(rawDomainOrUrl);
+
+  const homeUrl = `${origin}/`;
+  const robotsUrl = `${origin}/robots.txt`;
+  const llmsUrl = `${origin}/llms.txt`;
+  const llmsFullUrl = `${origin}/llms-full.txt`;
+  const pricingUrl = `${origin}/pricing`;
+
+  const [homeFetch, robotsFetch, llmsFetch, llmsFullFetch, pricingFetch] = await Promise.all([
+    safeFetch(homeUrl, { timeoutMs, maxBytes, fetchImpl }).catch((err) => ({ error: err.message })),
+    safeFetch(robotsUrl, { timeoutMs, maxBytes, fetchImpl }).catch(() => null),
+    safeFetch(llmsUrl, { timeoutMs, maxBytes, fetchImpl }).catch(() => null),
+    safeFetch(llmsFullUrl, { timeoutMs, maxBytes, fetchImpl }).catch(() => null),
+    safeFetch(pricingUrl, { timeoutMs, maxBytes, fetchImpl }).catch(() => null),
+  ]);
+
+  // 1. robots.txt AI crawler allowances
+  const robotsPresent = Boolean(robotsFetch && robotsFetch.response?.ok && !isSoft404PlainText(robotsFetch));
+  const robotsParsed = parseRobotsTxt(robotsFetch?.text || '', robotsPresent);
+  const blockedCrawlers = [];
+  if (!robotsParsed.allowsGPTBot) blockedCrawlers.push('GPTBot');
+  if (!robotsParsed.allowsClaudeBot) blockedCrawlers.push('ClaudeBot');
+  if (!robotsParsed.allowsPerplexityBot) blockedCrawlers.push('PerplexityBot');
+
+  const robotsScore = blockedCrawlers.length === 0 ? 20 : blockedCrawlers.length === 1 ? 10 : 0;
+  const robotsCheck = {
+    status: blockedCrawlers.length === 0 ? 'pass' : 'fail',
+    score: robotsScore,
+    maxScore: 20,
+    present: robotsPresent,
+    allowsGPTBot: robotsParsed.allowsGPTBot,
+    allowsClaudeBot: robotsParsed.allowsClaudeBot,
+    allowsPerplexityBot: robotsParsed.allowsPerplexityBot,
+    blockedCrawlers,
+    url: robotsUrl,
+    detail:
+      blockedCrawlers.length === 0
+        ? robotsPresent
+          ? 'robots.txt allows GPTBot, ClaudeBot, and PerplexityBot.'
+          : 'No blocking robots.txt found; AI crawlers allowed by default.'
+        : `robots.txt blocks AI crawlers: ${blockedCrawlers.join(', ')}.`,
+  };
+
+  // 2. /llms.txt check with Soft-404 detection
+  const llmsSoft404 = isSoft404PlainText(llmsFetch);
+  const llmsOk = Boolean(llmsFetch && llmsFetch.response?.ok && !llmsSoft404);
+  const llmsParsed = parseLlmsTxt(llmsFetch?.text, llmsFetch?.byteSize || 0, llmsUrl, llmsOk);
+  const llmsSizeKb = Math.round(((llmsParsed.byteSize || 0) / 1024) * 100) / 100;
+  const llmsScore = llmsParsed.present ? (llmsParsed.hasH1 && llmsParsed.linkCount >= 3 ? 20 : 12) : 0;
+  const llmsCheck = {
+    status: llmsParsed.present ? (llmsScore === 20 ? 'pass' : 'warn') : 'fail',
+    score: llmsScore,
+    maxScore: 20,
+    present: llmsParsed.present,
+    soft404: llmsSoft404,
+    httpStatus: llmsFetch?.response?.status || 0,
+    sizeKb: llmsSizeKb,
+    hasH1: llmsParsed.hasH1,
+    linkCount: llmsParsed.linkCount,
+    url: llmsUrl,
+    detail: llmsSoft404
+      ? 'Soft-404 detected: /llms.txt returned HTML instead of plain-text Markdown.'
+      : llmsParsed.present
+        ? `/llms.txt live (${llmsSizeKb} KB, ${llmsParsed.linkCount} Markdown links).`
+        : 'Missing /llms.txt manifest for AI answer engines.',
+  };
+
+  // 3. /llms-full.txt check with Soft-404 detection
+  const llmsFullSoft404 = isSoft404PlainText(llmsFullFetch);
+  const llmsFullPresent = Boolean(
+    llmsFullFetch && llmsFullFetch.response?.ok && !llmsFullSoft404 && String(llmsFullFetch.text || '').trim().length > 0
+  );
+  const llmsFullSizeKb = llmsFullPresent ? Math.round(((llmsFullFetch.byteSize || 0) / 1024) * 100) / 100 : 0;
+  const llmsFullScore = llmsFullPresent ? 20 : 0;
+  const llmsFullCheck = {
+    status: llmsFullPresent ? 'pass' : 'fail',
+    score: llmsFullScore,
+    maxScore: 20,
+    present: llmsFullPresent,
+    soft404: llmsFullSoft404,
+    httpStatus: llmsFullFetch?.response?.status || 0,
+    sizeKb: llmsFullSizeKb,
+    url: llmsFullUrl,
+    detail: llmsFullSoft404
+      ? 'Soft-404 detected: /llms-full.txt returned HTML instead of full Markdown context.'
+      : llmsFullPresent
+        ? `/llms-full.txt live (${llmsFullSizeKb} KB full AI ingestion context).`
+        : 'Missing /llms-full.txt deep ingestion dossier for LLM citations.',
+  };
+
+  // 4. JSON-LD @graph structured data (Homepage + /pricing)
+  const homeLd = homeFetch && !homeFetch.error ? inspectJsonLdBlocks(homeFetch.text) : { hasGraph: false, types: [] };
+  const pricingLd = pricingFetch?.response?.ok ? inspectJsonLdBlocks(pricingFetch.text) : { hasGraph: false, types: [] };
+  const combinedTypes = [...new Set([...homeLd.types, ...pricingLd.types])];
+  const hasGraph = homeLd.hasGraph || pricingLd.hasGraph;
+  const ldPresent = combinedTypes.length > 0;
+  const ldScore = ldPresent ? (hasGraph && combinedTypes.length >= 2 ? 20 : 12) : 0;
+  const jsonLdCheck = {
+    status: ldScore === 20 ? 'pass' : ldPresent ? 'warn' : 'fail',
+    score: ldScore,
+    maxScore: 20,
+    present: ldPresent,
+    hasGraph,
+    types: combinedTypes,
+    checkedPages: [
+      ...(homeFetch && !homeFetch.error ? [homeUrl] : []),
+      ...(pricingFetch?.response?.ok ? [pricingUrl] : []),
+    ],
+    detail: ldScore === 20
+      ? `JSON-LD @graph verified (${combinedTypes.slice(0, 5).join(', ')}).`
+      : ldPresent
+        ? `Basic JSON-LD found (${combinedTypes.slice(0, 4).join(', ')}), but missing unified @graph entity linking.`
+        : 'No Schema.org JSON-LD detected on homepage or /pricing.',
+  };
+
+  // 5. SSR Pricing Clarity (check /pricing first, fallback to homepage)
+  const pricingOk = Boolean(pricingFetch?.response?.ok);
+  const pricingEval = pricingOk
+    ? inspectPricingSsr(pricingFetch.text, pricingFetch.response.status)
+    : homeFetch && !homeFetch.error
+      ? inspectPricingSsr(homeFetch.text, homeFetch.response?.status || 0)
+      : { detected: false, partial: false, hasExplicitPrice: false, hasCadence: false, hasContactSalesOnly: false, hasJsOnlyShellRisk: false, signals: [] };
+  const pricingCheckedUrl = pricingOk ? pricingUrl : homeUrl;
+  const pricingStatus = pricingOk ? pricingFetch.response.status : homeFetch?.response?.status || 0;
+  const pricingScore = pricingEval.detected ? 20 : pricingEval.partial ? 10 : 0;
+  const pricingCheck = {
+    status: pricingEval.detected ? 'pass' : pricingEval.partial ? 'warn' : 'fail',
+    score: pricingScore,
+    maxScore: 20,
+    detected: pricingEval.detected,
+    hasExplicitPrice: pricingEval.hasExplicitPrice,
+    hasJsOnlyShellRisk: pricingEval.hasJsOnlyShellRisk,
+    hasContactSalesOnly: pricingEval.hasContactSalesOnly,
+    checkedUrl: pricingCheckedUrl,
+    httpStatus: pricingStatus,
+    signals: pricingEval.signals,
+    detail: pricingEval.detected
+      ? `SSR pricing figures and billing cadence readable without JS on ${pricingCheckedUrl}.`
+      : pricingEval.hasJsOnlyShellRisk
+        ? 'Client-side JS shell detected: AI crawlers cannot read pricing tiers in raw HTML.'
+        : pricingEval.hasContactSalesOnly
+          ? 'Opaque "Contact Sales" pricing only; AI buyers skip vendors lacking transparent SSR tiers.'
+          : 'No explicit SSR pricing numbers detected on /pricing or homepage.',
+  };
+
+  const checks = {
+    robotsTxt: robotsCheck,
+    llmsTxt: llmsCheck,
+    llmsFullTxt: llmsFullCheck,
+    jsonLdGraph: jsonLdCheck,
+    pricingSsr: pricingCheck,
+  };
+
+  const allChecks = Object.values(checks);
+  const score = allChecks.reduce((sum, c) => sum + c.score, 0);
+  const passedCount = allChecks.filter((c) => c.status === 'pass').length;
+  const failedCount = allChecks.filter((c) => c.status === 'fail').length;
+  const grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 55 ? 'C' : score >= 35 ? 'D' : 'F';
+  const gaps = allChecks.filter((c) => c.status !== 'pass').map((c) => c.detail);
+
+  return {
+    domain,
+    auditedOrigin: origin,
+    homepageHttpStatus: homeFetch?.response?.status || 0,
+    homepageReachable: Boolean(homeFetch && !homeFetch.error && homeFetch.response?.status > 0),
+    elapsedMs: Date.now() - startedAt,
+    score,
+    grade,
+    passedCount,
+    failedCount,
+    checks,
+    gaps,
+    nextStepUrl: 'https://useaitools.me/advertise/',
+  };
+}
