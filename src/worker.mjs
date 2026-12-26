@@ -33,14 +33,34 @@ const ALLOWED_PACKAGE_TIERS = new Set([
   'fast_track_49',
   'featured_199',
   'studio_149',
+  'studio_249_yr',
   'studio_299_yr',
+  'studio_399_yr',
   'growth_499_qtr',
   'premier_1999_qtr',
   'custom',
 ]);
 const ALLOWED_BILLING_PREFS = new Set(['corporate_card_link', 'corporate_bank_invoice']);
 
-const PAID_OTO_TIERS = new Set(['fast_track_49', 'featured_199', 'studio_149', 'studio_299_yr']);
+const PAID_OTO_TIERS = new Set([
+  'fast_track_49',
+  'featured_199',
+  'studio_149',
+  'studio_249_yr',
+  'studio_299_yr',
+  'studio_399_yr',
+]);
+const PAID_ALERT_TIERS = new Set([
+  'fast_track_49',
+  'featured_199',
+  'studio_149',
+  'studio_249_yr',
+  'studio_299_yr',
+  'studio_399_yr',
+  'geo_sprint_1500',
+  'growth_499_qtr',
+  'premier_1999_qtr',
+]);
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
 const BLOCKED_RECEIPT_LOCAL_RX = /^(no-?reply|mailer-daemon|postmaster|bounce|donotreply|admin@localhost)$/i;
@@ -125,12 +145,18 @@ function buildFounderReceiptEmail(leadRecord) {
     ? `Multi-tool submission received (${batchDomains.length} domains) + Studio Batch Pass options (${leadRecord.leadId})`
     : `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
 
+  const displayDomains =
+    batchDomains.length > 10
+      ? `${batchDomains.slice(0, 10).join(', ')} (+${batchDomains.length - 10} more)`
+      : batchDomains.join(', ');
+
   const offerLinesText = isStudioBatch
     ? [
-        `We noticed your team submitted ${batchDomains.length} domains in the last 24 hours (${batchDomains.slice(0, 10).join(', ')}).`,
-        'To avoid sending repetitive per-tool emails, we have consolidated your multi-tool options into one Studio summary:',
-        '- Reply "149" to this email: Studio 4-Tool Express Pack ($149 total, save 24% vs single-tool $49 rate) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code across up to 4 AI tools (PayPal, Payoneer, or Corporate Invoice sent immediately on reply).',
-        '- Reply "299" to this email: Studio All-Access Pass ($299/yr fixed 12-month term) covering express launch, verified GEO badges, and quarterly /llms-full.txt index refreshes for up to 15 tools in your portfolio (PayPal, Payoneer, or Corporate Invoice sent on reply).',
+        `We noticed your team submitted ${batchDomains.length} domains in the last 24 hours (${displayDomains}).`,
+        'To keep your inbox clean, we consolidated your multi-tool options into one Studio summary and paused repetitive per-domain emails:',
+        '- Reply "149" to this email: Studio 5-Tool Pass ($149/yr, 12-month term) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code for up to 5 AI tools (PayPal, Payoneer, or Corporate Invoice sent immediately on reply).',
+        '- Reply "249" to this email: Studio 10-Tool Pass ($249/yr, 12-month term) for up to 10 portfolio tools with verified GEO badges & priority indexing (PayPal, Payoneer, or Corporate Invoice).',
+        '- Reply "399" to this email: Studio All-Access Pass ($399/yr, 12-month term) for up to 15 tools + 2 featured spotlight slots & quarterly /llms-full.txt refreshes (PayPal, Payoneer, or Corporate Invoice).',
       ]
     : [
         'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
@@ -174,11 +200,12 @@ function buildFounderReceiptEmail(leadRecord) {
 
   const offerBoxHtml = isStudioBatch
     ? `<div style="padding:14px 16px;border-radius:10px;background:#eef2ff;border:1px solid #6366f1;font-size:13.5px;margin-bottom:16px;">
-      <strong>Studio Multi-Tool Options (${escapeXml(batchDomains.length)} domains received in 24h: ${escapeXml(batchDomains.slice(0, 10).join(', '))}):</strong>
-      <p style="margin:6px 0 8px;">To keep your inbox clean, we consolidated your studio options here and paused repetitive per-domain emails for 24 hours:</p>
+      <strong>Studio Multi-Tool Options (${escapeXml(batchDomains.length)} domains received: ${escapeXml(displayDomains)}):</strong>
+      <p style="margin:6px 0 8px;">To keep your inbox clean, we consolidated your studio options here and paused repetitive per-domain emails:</p>
       <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"149"</strong>: <strong>Studio 4-Tool Express Pack ($149)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 4 tools (PayPal, Payoneer, or Invoice sent immediately).</li>
-        <li>Reply <strong>"299"</strong>: <strong>Studio All-Access Pass ($299/yr, 12-month term)</strong>, express launch + verified GEO badges + quarterly <code>/llms-full.txt</code> refreshes for up to 15 portfolio tools (PayPal, Payoneer, or Invoice sent on reply).</li>
+        <li>Reply <strong>"149"</strong>: <strong>Studio 5-Tool Pass ($149/yr, 12-month term)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 5 tools (PayPal, Payoneer, or Invoice).</li>
+        <li>Reply <strong>"249"</strong>: <strong>Studio 10-Tool Pass ($249/yr, 12-month term)</strong>, express launch + verified GEO badges for up to 10 portfolio tools (PayPal, Payoneer, or Invoice).</li>
+        <li>Reply <strong>"399"</strong>: <strong>Studio All-Access Pass ($399/yr, 12-month term)</strong>, up to 15 tools + 2 spotlight placements &amp; quarterly <code>/llms-full.txt</code> refreshes (PayPal, Payoneer, or Invoice).</li>
       </ul>
     </div>`
     : `<div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
@@ -228,7 +255,7 @@ async function isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env) {
   return latest.some((x) => x && String(x.workEmail || '').toLowerCase() === workEmail);
 }
 
-async function checkAndIncrementLeadRateLimit(request, env, { now = new Date(), otoUpgrade = false } = {}) {
+async function checkAndIncrementLeadRateLimit(request, env, { now = new Date(), otoUpgrade = false, rateMap = fallbackDailyRateMap } = {}) {
   const baseLimit = Math.max(1, Number.parseInt(env?.PUBLIC_LEAD_HOURLY_LIMIT || '15', 10) || 15);
   const limit = otoUpgrade ? Math.max(10, baseLimit) : baseLimit;
   const ip =
@@ -242,24 +269,16 @@ async function checkAndIncrementLeadRateLimit(request, env, { now = new Date(), 
   ).toISOString();
   const key = `${otoUpgrade ? 'geoleadoto' : 'geoleadrl'}:${ipHash}:${hourBucket}`;
 
-  let current = 0;
-  if (env?.RATE_LIMIT_KV) {
-    current = Number.parseInt((await env.RATE_LIMIT_KV.get(key)) || '0', 10) || 0;
-  } else {
-    current = fallbackDailyRateMap.get(key) || 0;
-  }
-
+  // Use isolate memory Map to avoid burning Cloudflare KV daily write quota (1,000/day free tier)
+  const current = rateMap.get(key) || 0;
   if (current >= limit) {
-    return { allowed: false, limit, remaining: 0, used: current, resetAt, ipHash, otoExempt: otoUpgrade };
+    return { allowed: false, limit, remaining: 0, used: current, resetAt, ipHash, hourBucket, otoExempt: otoUpgrade };
   }
 
   const next = current + 1;
-  if (env?.RATE_LIMIT_KV) {
-    await env.RATE_LIMIT_KV.put(key, String(next), { expirationTtl: 3 * 60 * 60 });
-  } else {
-    fallbackDailyRateMap.set(key, next);
-  }
-  return { allowed: true, limit, remaining: Math.max(0, limit - next), used: next, resetAt, ipHash, otoExempt: otoUpgrade };
+  if (rateMap.size > 2000) rateMap.clear();
+  rateMap.set(key, next);
+  return { allowed: true, limit, remaining: Math.max(0, limit - next), used: next, resetAt, ipHash, hourBucket, otoExempt: otoUpgrade };
 }
 
 function normalizeLeadDomain(raw) {
@@ -312,9 +331,11 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   }
   const resendKey = String(env?.RESEND_API_KEY || '').trim();
   const notifyTo = String(env?.LEAD_NOTIFY_EMAIL || '').trim();
-  if (resendKey && notifyTo) {
+  const isPaidLead = PAID_ALERT_TIERS.has(leadRecord.packageTier);
+  const allowFreeAdminEmail = String(env?.SEND_FREE_ADMIN_EMAIL || 'false').trim().toLowerCase() === 'true';
+  if (resendKey && notifyTo && (isPaidLead || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
-    const subject = `[NEW LEAD ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
+    const subject = `[NEW ${isPaidLead ? 'PAID ' : ''}LEAD ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
     const text = [
       `Lead ID: ${leadRecord.leadId}`,
       `Received: ${leadRecord.receivedAt}`,
@@ -455,7 +476,7 @@ async function sha256ShortHex(input) {
   return Array.from(new Uint8Array(digest).slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function checkAndIncrementPublicRateLimit(request, env, now = new Date()) {
+async function checkAndIncrementPublicRateLimit(request, env, now = new Date(), rateMap = fallbackDailyRateMap) {
   const limit = Math.max(1, Number.parseInt(env?.PUBLIC_GEO_DAILY_LIMIT || '10', 10) || 10);
   const ip =
     request.headers.get('cf-connecting-ip') ||
@@ -466,23 +487,15 @@ async function checkAndIncrementPublicRateLimit(request, env, now = new Date()) 
   const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0)).toISOString();
   const key = `geoqc:${ipHash}:${day}`;
 
-  let current = 0;
-  if (env?.RATE_LIMIT_KV) {
-    current = Number.parseInt((await env.RATE_LIMIT_KV.get(key)) || '0', 10) || 0;
-  } else {
-    current = fallbackDailyRateMap.get(key) || 0;
-  }
-
+  // Keep read-only public scan counter in isolate memory to protect KV daily write quota (1,000/day free tier)
+  const current = rateMap.get(key) || 0;
   if (current >= limit) {
     return { allowed: false, limit, remaining: 0, used: current, resetAt };
   }
 
   const next = current + 1;
-  if (env?.RATE_LIMIT_KV) {
-    await env.RATE_LIMIT_KV.put(key, String(next), { expirationTtl: 48 * 60 * 60 });
-  } else {
-    fallbackDailyRateMap.set(key, next);
-  }
+  if (rateMap.size > 2000) rateMap.clear();
+  rateMap.set(key, next);
 
   return { allowed: true, limit, remaining: Math.max(0, limit - next), used: next, resetAt };
 }
@@ -532,6 +545,8 @@ async function readJsonBody(request) {
 }
 
 export function createHandler({ fetchImpl = fetch } = {}) {
+  const handlerRateMap = new Map();
+  const ipReceiptTracker = new Map();
   const handleBadgeAndFlywheel = createBadgeFlywheelHandler({
     fetchImpl,
     runPublicGeoQuickCheck,
@@ -555,7 +570,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return jsonResponse({
             ok: true,
             service: 'kdp-geo-micro-api',
-            version: '1.5.2',
+            version: '1.5.3',
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
@@ -617,7 +632,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             return jsonResponse({ ok: false, error: 'domain is required (e.g. {"domain":"acme.ai"}).' }, 400);
           }
 
-          const rl = await checkAndIncrementPublicRateLimit(request, env);
+          const rl = await checkAndIncrementPublicRateLimit(request, env, new Date(), handlerRateMap);
           const rlHeaders = {
             'X-RateLimit-Limit': String(rl.limit),
             'X-RateLimit-Remaining': String(rl.remaining),
@@ -702,7 +717,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           }
 
           const otoUpgrade = await isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env);
-          const rl = await checkAndIncrementLeadRateLimit(request, env, { otoUpgrade });
+          const rl = await checkAndIncrementLeadRateLimit(request, env, { otoUpgrade, rateMap: handlerRateMap });
           const rlHeaders = {
             'X-RateLimit-Limit': String(rl.limit),
             'X-RateLimit-Remaining': String(rl.remaining),
@@ -744,28 +759,45 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             : prevEmailState?.domain
               ? [String(prevEmailState.domain)]
               : [];
+          const alreadySentDomainReceipt = prevDomains.includes(domain);
           const submittedDomains24h = Array.from(new Set([...prevDomains, domain])).slice(0, 50);
           const studioReceiptAlreadySent = Boolean(prevEmailState?.studioReceiptSent);
 
-          const receiptDedupeKey = `geolead:receipt:${emailHash}:${domain}`;
-          const alreadySentDomainReceipt = isSubmitFlow && !otoUpgrade ? Boolean(await kvGetJson(env, receiptDedupeKey)) : true;
+          // Per-IP hourly free receipt guard (stops multi-email same-IP studios from burning Resend daily quota)
+          const ipHourKey = `${rl.ipHash}:${rl.hourBucket}`;
+          const prevIpState = ipReceiptTracker.get(ipHourKey) || { sentCount: 0, domains: [] };
+          const ipDomains = Array.from(new Set([...prevIpState.domains, domain])).slice(0, 50);
+          const combinedDomains = Array.from(new Set([...submittedDomains24h, ...ipDomains])).slice(0, 50);
+          const isFreeTier = !PAID_ALERT_TIERS.has(packageTier);
 
           let sendFounderReceipt = false;
           let receiptMode = 'none';
           if (isSubmitFlow && !otoUpgrade) {
-            if (submittedDomains24h.length >= 2) {
-              if (!studioReceiptAlreadySent && !alreadySentDomainReceipt) {
+            if (alreadySentDomainReceipt) {
+              sendFounderReceipt = false;
+              receiptMode = 'suppressed_domain_dedupe';
+            } else if (isFreeTier && (prevIpState.sentCount >= 2 || studioReceiptAlreadySent)) {
+              sendFounderReceipt = false;
+              receiptMode = 'suppressed_ip_quota_guard';
+            } else if (combinedDomains.length >= 2 || (isFreeTier && prevIpState.sentCount === 1)) {
+              if (!studioReceiptAlreadySent && (!isFreeTier || prevIpState.sentCount < 2)) {
                 sendFounderReceipt = true;
                 receiptMode = 'studio_batch';
               } else {
                 sendFounderReceipt = false;
                 receiptMode = 'suppressed_whale_dedupe';
               }
-            } else if (!alreadySentDomainReceipt) {
+            } else {
               sendFounderReceipt = true;
               receiptMode = 'single';
             }
           }
+
+          if (ipReceiptTracker.size > 2000) ipReceiptTracker.clear();
+          ipReceiptTracker.set(ipHourKey, {
+            sentCount: prevIpState.sentCount + (sendFounderReceipt && isFreeTier ? 1 : 0),
+            domains: ipDomains,
+          });
 
           const leadRecord = {
             leadId,
@@ -780,27 +812,32 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             liveAudit,
             sendFounderReceipt,
             receiptMode,
-            submittedDomains24h,
+            submittedDomains24h: combinedDomains,
             ipHash: rl.ipHash,
             country: request.headers.get('cf-ipcountry') || null,
           };
 
+          // Minimal KV writes (2-3 puts max, down from 6) to stay safely inside Cloudflare KV free daily write limit
           const leadTtl = 180 * 24 * 60 * 60;
           await kvPutJson(env, `geolead:item:${leadId}`, leadRecord, leadTtl);
-          await kvPutJson(
-            env,
-            emailStateKey,
-            {
-              leadId,
-              domain,
-              receivedAt,
-              domains: submittedDomains24h,
-              studioReceiptSent: studioReceiptAlreadySent || (sendFounderReceipt && receiptMode === 'studio_batch'),
-            },
-            24 * 60 * 60,
-          );
-          if (sendFounderReceipt) {
-            await kvPutJson(env, receiptDedupeKey, { leadId, receiptMode, sentAt: receivedAt }, 24 * 60 * 60);
+          const nextStudioFlag = studioReceiptAlreadySent || (sendFounderReceipt && receiptMode === 'studio_batch');
+          const emailStateChanged =
+            !prevEmailState ||
+            !alreadySentDomainReceipt ||
+            nextStudioFlag !== studioReceiptAlreadySent;
+          if (emailStateChanged) {
+            await kvPutJson(
+              env,
+              emailStateKey,
+              {
+                leadId,
+                domain,
+                receivedAt,
+                domains: submittedDomains24h,
+                studioReceiptSent: nextStudioFlag,
+              },
+              24 * 60 * 60,
+            );
           }
 
           const summaryEntry = {
@@ -819,11 +856,6 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           const latest = (await kvGetJson(env, 'geolead:index:latest')) || [];
           const nextLatest = [summaryEntry, ...latest.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
           await kvPutJson(env, 'geolead:index:latest', nextLatest, leadTtl);
-
-          const dayKey = `geolead:index:${dateDash}`;
-          const dayList = (await kvGetJson(env, dayKey)) || [];
-          const nextDayList = [summaryEntry, ...dayList.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
-          await kvPutJson(env, dayKey, nextDayList, leadTtl);
 
           console.log(
             JSON.stringify({
@@ -852,7 +884,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               liveAudit,
               receiptQueued: Boolean(sendFounderReceipt && env?.RESEND_API_KEY && isSafeFounderReceiptEmail(workEmail)),
               receiptMode,
-              submittedDomainsCount24h: submittedDomains24h.length,
+              submittedDomainsCount24h: combinedDomains.length,
               message:
                 'Booking request received. Our engineering desk will email your invoice or payment link within 24 hours.',
             },
@@ -876,11 +908,14 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             return jsonResponse({ ok: true, lead: item });
           }
           const dateParam = url.searchParams.get('date');
-          const indexKey = dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
-            ? `geolead:index:${dateParam}`
-            : 'geolead:index:latest';
-          const leads = (await kvGetJson(env, indexKey)) || [];
-          return jsonResponse({ ok: true, indexKey, count: leads.length, leads });
+          if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+            const latest = (await kvGetJson(env, 'geolead:index:latest')) || [];
+            const filtered = latest.filter((x) => x && String(x.receivedAt || '').startsWith(dateParam));
+            const leads = filtered.length > 0 ? filtered : (await kvGetJson(env, `geolead:index:${dateParam}`)) || [];
+            return jsonResponse({ ok: true, indexKey: `geolead:index:${dateParam}`, count: leads.length, leads });
+          }
+          const leads = (await kvGetJson(env, 'geolead:index:latest')) || [];
+          return jsonResponse({ ok: true, indexKey: 'geolead:index:latest', count: leads.length, leads });
         }
 
         if (url.pathname.startsWith('/v1/')) {

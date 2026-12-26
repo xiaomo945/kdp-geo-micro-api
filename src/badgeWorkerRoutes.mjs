@@ -39,8 +39,8 @@ const JSON_CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-RapidAPI-Proxy-Secret',
 };
 
-const GEO_CACHE_TTL_SEC = 6 * 60 * 60; // 6 hours fresh
-const GEO_STALE_TTL_SEC = 7 * 24 * 60 * 60; // 7 days stale-while-error fallback
+const GEO_FRESH_MS = 24 * 60 * 60 * 1000; // 24 hours fresh inside single KV key (cuts KV writes by 8x)
+const GEO_STALE_TTL_SEC = 7 * 24 * 60 * 60; // 7 days single-key storage + stale-while-error fallback
 const BACKLINKS_TTL_SEC = 180 * 24 * 60 * 60;
 const LEADERBOARD_TTL_SEC = 180 * 24 * 60 * 60;
 const VOTE_DEDUPE_TTL_SEC = 8 * 24 * 60 * 60;
@@ -103,7 +103,7 @@ async function kvPutJson(env, fallbackMap, key, value, expirationTtl) {
   }
 }
 
-async function checkHourlyIpLimit(request, env, fallbackMap, prefix, defaultLimit) {
+async function checkHourlyIpLimit(request, _env, rateLimitMap, prefix, defaultLimit) {
   const limit = Math.max(1, Number(defaultLimit) || 15);
   const ip =
     request.headers.get('cf-connecting-ip') ||
@@ -113,11 +113,13 @@ async function checkHourlyIpLimit(request, env, fallbackMap, prefix, defaultLimi
   const now = new Date();
   const hourBucket = now.toISOString().slice(0, 13);
   const key = `${prefix}:${ipHash}:${hourBucket}`;
-  const current = (await kvGetJson(env, fallbackMap, key))?.count || 0;
+  // Pure isolate memory counter: zero Cloudflare KV writes on rate limits
+  const current = rateLimitMap.get(key) || 0;
   if (current >= limit) {
     return { allowed: false, limit, remaining: 0, ipHash };
   }
-  await kvPutJson(env, fallbackMap, key, { count: current + 1 }, 3 * 3600);
+  if (rateLimitMap.size > 4000) rateLimitMap.clear();
+  rateLimitMap.set(key, current + 1);
   return { allowed: true, limit, remaining: Math.max(0, limit - (current + 1)), ipHash };
 }
 
@@ -229,6 +231,7 @@ export function createBadgeFlywheelHandler({
   readJsonBody = defaultReadBodyJson,
 } = {}) {
   const memoryKv = new Map();
+  const rateLimitMap = new Map();
 
   return async function handleBadgeAndFlywheelRequest(request, env = {}, ctx = undefined) {
     const url = new URL(request.url);
@@ -260,10 +263,15 @@ export function createBadgeFlywheelHandler({
         });
       }
 
-      const freshKey = `badge:geo:${domain}`;
-      const staleKey = `badge:geo_stale:${domain}`;
-      const cached = await kvGetJson(env, memoryKv, freshKey);
-      if (cached && typeof cached.score === 'number') {
+      // Single KV key (7d TTL) with embedded freshUntil (24h) eliminates duplicate badge:geo_stale writes
+      const cacheKey = `badge:geo:${domain}`;
+      const cached = await kvGetJson(env, memoryKv, cacheKey);
+      const isFresh = Boolean(
+        cached &&
+          typeof cached.score === 'number' &&
+          (typeof cached.freshUntil !== 'number' || Date.now() < cached.freshUntil),
+      );
+      if (isFresh) {
         const svg = renderVerifiedGeoBadgeSvg({
           kind: 'geo',
           score: cached.score,
@@ -272,12 +280,12 @@ export function createBadgeFlywheelHandler({
           theme,
           style,
         });
-        return svgResp(svg, request, { badgeStatus: 'cache-hit' });
+        return svgResp(svg, request, { maxAge: 21600, sMaxAge: 86400, badgeStatus: 'cache-hit' });
       }
 
-      const rl = await checkHourlyIpLimit(request, env, memoryKv, 'badgerl', env?.BADGE_SCAN_HOURLY_LIMIT || 30);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'badgerl', env?.BADGE_SCAN_HOURLY_LIMIT || 30);
       if (!rl.allowed || typeof runPublicGeoQuickCheck !== 'function') {
-        const stale = await kvGetJson(env, memoryKv, staleKey);
+        const stale = cached && typeof cached.score === 'number' ? cached : null;
         const svg = renderVerifiedGeoBadgeSvg({
           kind: stale ? 'geo' : 'verified',
           score: typeof stale?.score === 'number' ? stale.score : null,
@@ -295,17 +303,16 @@ export function createBadgeFlywheelHandler({
           timeoutMs: 3200,
           maxBytes: 196608,
         });
+        const nowMs = Date.now();
         const record = {
           domain,
           score: Number(report.score || 0),
           grade: String(report.grade || 'F'),
           hasLlmsFullTxt: Boolean(report?.checks?.llmsFullTxt?.present),
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date(nowMs).toISOString(),
+          freshUntil: nowMs + GEO_FRESH_MS,
         };
-        const writeTask = Promise.all([
-          kvPutJson(env, memoryKv, freshKey, record, GEO_CACHE_TTL_SEC),
-          kvPutJson(env, memoryKv, staleKey, record, GEO_STALE_TTL_SEC),
-        ]);
+        const writeTask = kvPutJson(env, memoryKv, cacheKey, record, GEO_STALE_TTL_SEC);
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(writeTask);
         else await writeTask;
 
@@ -317,9 +324,9 @@ export function createBadgeFlywheelHandler({
           theme,
           style,
         });
-        return svgResp(svg, request, { badgeStatus: 'live-scan' });
+        return svgResp(svg, request, { maxAge: 21600, sMaxAge: 86400, badgeStatus: 'live-scan' });
       } catch {
-        const stale = await kvGetJson(env, memoryKv, staleKey);
+        const stale = cached && typeof cached.score === 'number' ? cached : null;
         const svg = renderVerifiedGeoBadgeSvg({
           kind: stale ? 'geo' : 'verified',
           score: typeof stale?.score === 'number' ? stale.score : null,
@@ -398,7 +405,7 @@ export function createBadgeFlywheelHandler({
     // 5. POST /v1/badge/verify-backlink
     if (p === '/v1/badge/verify-backlink') {
       if (request.method !== 'POST') return jsonResp({ ok: false, error: 'Method Not Allowed' }, 405);
-      const rl = await checkHourlyIpLimit(request, env, memoryKv, 'badgeverifyrl', 15);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'badgeverifyrl', 15);
       if (!rl.allowed) return jsonResp({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Too many verification attempts. Try again next hour.' }, 429);
 
       const body = await readJsonBody(request);
@@ -513,7 +520,7 @@ export function createBadgeFlywheelHandler({
     // 7. POST /v1/leaderboard/vote
     if (p === '/v1/leaderboard/vote') {
       if (request.method !== 'POST') return jsonResp({ ok: false, error: 'Method Not Allowed' }, 405);
-      const rl = await checkHourlyIpLimit(request, env, memoryKv, 'lbvoterl', env?.LB_VOTE_HOURLY_LIMIT || 12);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'lbvoterl', env?.LB_VOTE_HOURLY_LIMIT || 12);
       if (!rl.allowed) return jsonResp({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Hourly vote limit reached.' }, 429);
 
       const body = await readJsonBody(request);
@@ -593,7 +600,7 @@ export function createBadgeFlywheelHandler({
     // 9. POST /v1/claim/verify-badge
     if (p === '/v1/claim/verify-badge') {
       if (request.method !== 'POST') return jsonResp({ ok: false, error: 'Method Not Allowed' }, 405);
-      const rl = await checkHourlyIpLimit(request, env, memoryKv, 'claimverifyrl', 15);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'claimverifyrl', 15);
       if (!rl.allowed) return jsonResp({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Too many claim verification attempts. Try again next hour.' }, 429);
       const body = await readJsonBody(request);
       const slug = sanitizeSlug(body.slug || '');

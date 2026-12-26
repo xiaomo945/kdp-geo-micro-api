@@ -707,7 +707,8 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
 
   assert.ok(alertCalls.some((c) => c.url === 'https://hooks.example.com/leads'));
   const resendCalls = alertCalls.filter((c) => c.url === 'https://api.resend.com/emails');
-  assert.equal(resendCalls.length, 2, 'Should send internal admin alert + founder receipt email');
+  // Free 'custom' leads suppress internal admin alert by default to protect Resend daily quota, sending ONLY founder receipt
+  assert.equal(resendCalls.length, 1, 'Free custom submit must suppress admin alert by default and send only founder receipt');
   const founderCall = resendCalls.find((c) => JSON.parse(c.body).to.includes('buyer@newai.io'));
   assert.ok(founderCall, 'Founder transactional receipt must be sent via Resend');
   const founderEmail = JSON.parse(founderCall.body);
@@ -987,7 +988,7 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
   assert.equal(w2.submittedDomainsCount24h, 2);
   assert.equal(whaleEmails.length, 2);
   assert.ok(whaleEmails[1].subject.includes('2 domains'));
-  assert.ok(whaleEmails[1].text.includes('Reply "149"') && whaleEmails[1].text.includes('Reply "299"'));
+  assert.ok(whaleEmails[1].text.includes('Reply "149"') && whaleEmails[1].text.includes('Reply "249"') && whaleEmails[1].text.includes('Reply "399"'));
   assert.ok(whaleEmails[1].text.includes('tool1.whalelabs.ai') && whaleEmails[1].text.includes('tool2.whalelabs.ai'));
   assert.ok(whaleEmails[1].html.includes('PayPal, Payoneer, or Invoice'));
   assert.equal(
@@ -997,7 +998,7 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
     false,
   );
 
-  // Tool #3 within 24h must NOT send another founder receipt email (anti-spam whale dedupe)
+  // Tool #3 within 24h must NOT send another founder receipt email (anti-spam whale / IP quota guard)
   const w3 = await (
     await whaleWorker.fetch(
       new Request('https://api.example.com/v1/public/geo-sprint-lead', {
@@ -1009,11 +1010,68 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
     )
   ).json();
   assert.equal(w3.receiptQueued, false);
-  assert.equal(w3.receiptMode, 'suppressed_whale_dedupe');
+  assert.equal(w3.receiptMode, 'suppressed_ip_quota_guard');
   assert.equal(w3.submittedDomainsCount24h, 3);
   assert.equal(whaleEmails.length, 2);
 
-  // Explicit studio_149 / studio_299_yr paid OTO tiers are accepted cleanly
+  // 13. Multi-email same-IP Canadian studio burst (different support@<domain> each time!) caps at 2 founder emails + 0 admin emails,
+  // while paid tiers (studio_249_yr / studio_399_yr / fast_track_49) ALWAYS send admin alert immediately + KV puts stay <=3/submit!
+  let kvPutCount = 0;
+  const countedKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvPutCount++; kvStore.set(k, String(v)); },
+  };
+  const burstEmails = [];
+  const burstWorker = createHandler({
+    fetchImpl: async (url, init) => {
+      if (String(url) === 'https://api.resend.com/emails') {
+        burstEmails.push(JSON.parse(init.body));
+        return new Response('{"id":"ok"}', { status: 200 });
+      }
+      return new Response('<html><head><title>App</title></head><body>ok</body></html>', { status: 200 });
+    },
+  });
+  const burstEnv = {
+    ALLOW_UNAUTHENTICATED_DEMO: 'false',
+    PUBLIC_LEAD_HOURLY_LIMIT: '15',
+    RESEND_API_KEY: 're_burst_test',
+    LEAD_NOTIFY_EMAIL: 'desk@useaitools.me',
+    RATE_LIMIT_KV: countedKv,
+  };
+  for (let i = 1; i <= 4; i++) {
+    const beforePuts = kvPutCount;
+    const r = await burstWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.200' },
+        body: JSON.stringify({ workEmail: `support@studioapp${i}.ai`, domain: `studioapp${i}.ai`, packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      burstEnv,
+    );
+    assert.equal(r.status, 201);
+    const body = await r.json();
+    assert.ok(kvPutCount - beforePuts <= 3, `Expected <=3 KV puts per submit, got ${kvPutCount - beforePuts}`);
+    if (i === 1) assert.equal(body.receiptMode, 'single');
+    if (i === 2) assert.equal(body.receiptMode, 'studio_batch');
+    if (i >= 3) assert.equal(body.receiptMode, 'suppressed_ip_quota_guard');
+  }
+  // 4 different emails from same IP burned ONLY 2 Resend emails total (0 admin + 2 founder)!
+  assert.equal(burstEmails.length, 2);
+  assert.equal(burstEmails.some((e) => e.to.includes('desk@useaitools.me')), false);
+
+  // Paid studio_249_yr / studio_399_yr ALWAYS fires immediate admin alert
+  const paidRes = await burstWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.200' },
+      body: JSON.stringify({ workEmail: 'support@studioapp1.ai', domain: 'studioapp1.ai', packageTier: 'studio_249_yr', sourcePage: '/submit/' }),
+    }),
+    burstEnv,
+  );
+  assert.equal(paidRes.status, 201);
+  assert.equal(burstEmails.some((e) => e.to.includes('desk@useaitools.me') && e.subject.includes('NEW PAID LEAD studio_249_yr')), true);
+
+  // Explicit studio_399_yr paid OTO tier is accepted cleanly
   const wOto = await whaleWorker.fetch(
     new Request('https://api.example.com/v1/public/geo-sprint-lead', {
       method: 'POST',
@@ -1021,7 +1079,7 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
       body: JSON.stringify({
         workEmail: 'studio@whalelabs.ai',
         domain: 'tool1.whalelabs.ai',
-        packageTier: 'studio_299_yr',
+        packageTier: 'studio_399_yr',
         sourcePage: '/submit/',
       }),
     }),
