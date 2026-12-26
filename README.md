@@ -38,6 +38,8 @@ Zero-dependency **Cloudflare Workers**, **RapidAPI** (OpenAPI 3.1), **Apify Pay-
 
 Configured in `.actor/pay_per_event.json` with `Actor.charge()` budget-limit protection (`eventChargeLimitReached`):
 
+For current charges, see the [live Apify event prices by plan](https://apify.com/flyinghippo/kdp-geo-micro-api/pricing). The example rates below are for reference; check the rate shown for your plan before running a paid task.
+
 | Event Name | Trigger | Suggested Price |
 |---|---|---|
 | `actor-start` | Charged once per Actor run or MCP initialization | `$0.0005` |
