@@ -1157,3 +1157,119 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
   assert.equal(a2Json.error.data.fastTrackUrl, 'https://useaitools.me/submit/?tier=fast49');
   assert.equal(kvPutCount, mcpKvPutsBefore, 'MCP initialize/list/call must cause ZERO KV writes');
 });
+
+test('v1.5.6 GET /api/badge/verify & /v1/badge/verify enforce dofollow, /pricing fallback, 24h fast-track KV, leaderboard upsert preserving upvotes, and 20/hr/IP limit', async () => {
+  const kvStore = new Map();
+  const mockKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvStore.set(k, v); },
+  };
+  const opsAlerts = [];
+  const routes = {
+    'https://acme.ai/': '<a href="https://useaitools.me/audit/?d=acme.ai" target="_blank" rel="noopener"><img src="https://api.useaitools.me/v1/badge/geo/acme.ai.svg" /></a>',
+    'https://pricingbadge.ai/': '<html><body><h1>Home without badge</h1></body></html>',
+    'https://pricingbadge.ai/pricing': '<footer><a href="https://useaitools.me/audit/?d=pricingbadge.ai">Verified</a></footer>',
+    'https://nofollower.ai/': '<a href="https://useaitools.me/audit/?d=nofollower.ai" rel="nofollow ugc"><img src="https://api.useaitools.me/v1/badge/geo/nofollower.ai.svg" /></a>',
+  };
+
+  const w = createHandler({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u === 'https://api.resend.com/emails' || u === 'https://hooks.example.com/ops') {
+        opsAlerts.push({ url: u, body: JSON.parse(init.body) });
+        return new Response('{"id":"ok"}', { status: 200 });
+      }
+      if (routes[u]) {
+        return new Response(routes[u], { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    },
+  });
+
+  const env = {
+    RATE_LIMIT_KV: mockKv,
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'ops@useaitools.me',
+    LEAD_NOTIFY_WEBHOOK_URL: 'https://hooks.example.com/ops',
+  };
+
+  // Pre-seed acme.ai on active ISO week leaderboard with 7 existing upvotes + cached GEO score 82
+  const lbRes0 = await (await w.fetch(new Request('https://api.useaitools.me/v1/leaderboard/weekly'), env)).json();
+  const week = lbRes0.week;
+  kvStore.set('badge:geo:acme.ai', JSON.stringify({ domain: 'acme.ai', score: 82, grade: 'B', hasLlmsFullTxt: false }));
+  kvStore.set(`lb:week:${week}`, JSON.stringify([
+    { slug: 'acme-ai', name: 'Acme AI', domain: 'acme.ai', geoScore: 82, badgeVerified: false, upvotes: 7, hasToolPage: true, sponsored: false },
+  ]));
+
+  // 1. Dofollow badge on root unlocks FASTTRACK_24H_ELIGIBLE + preserves 7 upvotes + adds +25 badgeVerified bonus (82 + 14 + 25 = 121)
+  const r1 = await w.fetch(
+    new Request('https://api.useaitools.me/api/badge/verify?domain=acme.ai', { headers: { 'cf-connecting-ip': '198.51.100.10' } }),
+    env,
+  );
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.verified, true);
+  assert.equal(j1.isDofollowAnchor, true);
+  assert.equal(j1.foundSvgBadge, true);
+  assert.equal(j1.fastTrack24h, true);
+  assert.equal(j1.status, 'FASTTRACK_24H_ELIGIBLE');
+  assert.equal(j1.leaderboardWeek, week);
+  assert.equal(j1.rank, 1);
+  assert.equal(j1.organicScore, 121);
+  assert.ok(kvStore.has('badge:fasttrack:acme.ai'));
+  assert.equal(JSON.parse(kvStore.get('badge:fasttrack:index')).length, 1);
+  assert.equal(opsAlerts.length, 2, 'First verification fires Resend + webhook ops alert once');
+
+  // Re-verifying same domain does NOT spam ops alerts again
+  const r1Repeat = await w.fetch(
+    new Request('https://api.useaitools.me/api/badge/verify?domain=acme.ai', { headers: { 'cf-connecting-ip': '198.51.100.10' } }),
+    env,
+  );
+  assert.equal((await r1Repeat.json()).fastTrack24h, true);
+  assert.equal(opsAlerts.length, 2);
+
+  // Verify existing 7 upvotes were preserved on leaderboard
+  const lbAfter = await (await w.fetch(new Request(`https://api.useaitools.me/v1/leaderboard/weekly?week=${week}`), env)).json();
+  const acmeRow = lbAfter.organic.find((x) => x.slug === 'acme-ai');
+  assert.equal(acmeRow.upvotes, 7);
+  assert.equal(acmeRow.badgeVerified, true);
+  assert.equal(acmeRow.hasToolPage, true);
+
+  // 2. Alias /v1/badge/verify falls back to /pricing and auto-inserts new domain onto weekly leaderboard
+  const r2 = await w.fetch(
+    new Request('https://api.useaitools.me/v1/badge/verify?domain=pricingbadge.ai', { headers: { 'cf-connecting-ip': '198.51.100.11' } }),
+    env,
+  );
+  const j2 = await r2.json();
+  assert.equal(j2.verified, true);
+  assert.equal(j2.isDofollowAnchor, true);
+  assert.equal(j2.fastTrack24h, true);
+  assert.equal(j2.pageUrl, 'https://pricingbadge.ai/pricing');
+  assert.equal(JSON.parse(kvStore.get('badge:fasttrack:index')).length, 2);
+
+  // 3. rel="nofollow ugc" returns fastTrack24h: false and does NOT write fast-track KV
+  const r3 = await w.fetch(
+    new Request('https://api.useaitools.me/api/badge/verify?domain=nofollower.ai', { headers: { 'cf-connecting-ip': '198.51.100.12' } }),
+    env,
+  );
+  const j3 = await r3.json();
+  assert.equal(j3.verified, true);
+  assert.equal(j3.isDofollowAnchor, false);
+  assert.equal(j3.fastTrack24h, false);
+  assert.ok(j3.message.toLowerCase().includes('nofollow'));
+  assert.equal(kvStore.has('badge:fasttrack:nofollower.ai'), false);
+
+  // 4. 20/hr/IP rate limit returns 429 on 21st request
+  for (let i = 0; i < 20; i += 1) {
+    const r = await w.fetch(
+      new Request('https://api.useaitools.me/api/badge/verify?domain=nofollower.ai', { headers: { 'cf-connecting-ip': '198.51.100.99' } }),
+      env,
+    );
+    assert.equal(r.status, 200);
+  }
+  const r21 = await w.fetch(
+    new Request('https://api.useaitools.me/api/badge/verify?domain=nofollower.ai', { headers: { 'cf-connecting-ip': '198.51.100.99' } }),
+    env,
+  );
+  assert.equal(r21.status, 429);
+});

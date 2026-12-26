@@ -238,6 +238,8 @@ export function createBadgeFlywheelHandler({
     const p = url.pathname;
 
     const isMatched =
+      p === '/api/badge/verify' ||
+      p === '/v1/badge/verify' ||
       p.startsWith('/v1/badge/') ||
       p.startsWith('/v1/leaderboard/') ||
       p === '/v1/admin/leaderboard/upsert' ||
@@ -402,15 +404,256 @@ export function createBadgeFlywheelHandler({
       return jsonResp({ ok: true, ...embed });
     }
 
+    // Helper: persist Dofollow Fast-Track 24h eligibility + auto-upsert weekly leaderboard (+25 pts) + ops notify
+    async function persistDofollowFastTrack({ domain, slugInput = '', leadId = null, pageUrl, detection }) {
+      const verifiedAt = new Date().toISOString();
+      const geoRec = await kvGetJson(env, memoryKv, `badge:geo:${domain}`);
+      const geoScore = typeof geoRec?.score === 'number' ? Math.max(0, Math.min(100, Math.round(geoRec.score))) : 0;
+      const hasLlmsFullTxt = Boolean(geoRec?.hasLlmsFullTxt);
+      const existingFastTrack = await kvGetJson(env, memoryKv, `badge:fasttrack:${domain}`);
+      const isNewFastTrack = !existingFastTrack || existingFastTrack.status !== 'FASTTRACK_24H_ELIGIBLE';
+
+      const derivedSlug = sanitizeSlug(slugInput || domain.replace(/\./g, '-')) || domain.replace(/[^a-z0-9-]/g, '-');
+      const week = currentIsoWeek();
+      const lbKey = `lb:week:${week}`;
+      const lb = (await kvGetJson(env, memoryKv, lbKey)) || [];
+      const existingIdx = lb.findIndex((row) =>
+        row && !row.sponsored && (
+          (slugInput && sanitizeSlug(row.slug) === sanitizeSlug(slugInput)) ||
+          sanitizeDomain(row.domain || '') === domain ||
+          sanitizeSlug(row.slug) === derivedSlug
+        ),
+      );
+
+      let finalSlug = derivedSlug;
+      const nextLb = [...lb];
+      if (existingIdx >= 0) {
+        const prev = lb[existingIdx];
+        finalSlug = sanitizeSlug(prev.slug) || derivedSlug;
+        nextLb[existingIdx] = {
+          ...prev,
+          domain: sanitizeDomain(prev.domain || '') || domain,
+          geoScore: Number.isFinite(Number(prev.geoScore)) && Number(prev.geoScore) > 0 ? Number(prev.geoScore) : geoScore,
+          hasLlmsFullTxt: Boolean(prev.hasLlmsFullTxt || hasLlmsFullTxt),
+          badgeVerified: true,
+          upvotes: Math.max(0, Math.round(Number(prev.upvotes || 0))),
+          hasToolPage: prev.hasToolPage !== undefined ? Boolean(prev.hasToolPage) : false,
+        };
+      } else {
+        const displayName = domain
+          .split('.')[0]
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase())
+          .slice(0, 64) || domain;
+        nextLb.push({
+          slug: finalSlug,
+          name: displayName,
+          domain,
+          tagline: `Verified Dofollow AI-GEO tool (${domain})`,
+          geoScore,
+          hasLlmsFullTxt,
+          badgeVerified: true,
+          upvotes: 0,
+          hasToolPage: false,
+          sponsored: false,
+          submittedAt: verifiedAt,
+        });
+      }
+
+      const fastTrackRecord = {
+        domain,
+        slug: finalSlug,
+        leadId: leadId || existingFastTrack?.leadId || null,
+        verifiedAt,
+        pageUrl,
+        geoScore,
+        status: 'FASTTRACK_24H_ELIGIBLE',
+      };
+      const existingFtIndex = (await kvGetJson(env, memoryKv, 'badge:fasttrack:index')) || [];
+      const nextFtIndex = [fastTrackRecord, ...existingFtIndex.filter((x) => x && x.domain !== domain)].slice(0, 200);
+
+      const backlinkEntry = {
+        domain,
+        slug: finalSlug,
+        pageUrl,
+        relAttr: detection.relAttr,
+        isDofollowAnchor: true,
+        foundSvgBadge: detection.foundSvgBadge,
+        verifiedAt,
+      };
+      const existingList = (await kvGetJson(env, memoryKv, 'badge:verified_backlinks')) || [];
+      const nextBacklinks = [backlinkEntry, ...existingList.filter((x) => x && x.domain !== domain)].slice(0, 500);
+
+      await Promise.all([
+        kvPutJson(env, memoryKv, `badge:fasttrack:${domain}`, fastTrackRecord, BACKLINKS_TTL_SEC),
+        kvPutJson(env, memoryKv, 'badge:fasttrack:index', nextFtIndex, BACKLINKS_TTL_SEC),
+        kvPutJson(env, memoryKv, 'badge:verified_backlinks', nextBacklinks, BACKLINKS_TTL_SEC),
+        kvPutJson(env, memoryKv, lbKey, nextLb, LEADERBOARD_TTL_SEC),
+      ]);
+
+      const ranked = rankWeeklyEntries(nextLb).organic;
+      const rankedItem = ranked.find((x) => x.slug === finalSlug) || null;
+
+      // Alert ops desk once per domain on newly verified Dofollow fast-track
+      if (isNewFastTrack) {
+        const notifyTasks = [];
+        const webhookUrl = String(env?.LEAD_NOTIFY_WEBHOOK_URL || '').trim();
+        if (webhookUrl && /^https:\/\//i.test(webhookUrl)) {
+          notifyTasks.push(
+            fetchImpl(webhookUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ event: 'badge_verified_dofollow_fasttrack', record: fastTrackRecord }),
+            }).catch(() => null),
+          );
+        }
+        const resendKey = String(env?.RESEND_API_KEY || '').trim();
+        const notifyTo = String(env?.LEAD_NOTIFY_EMAIL || '').trim();
+        if (resendKey && notifyTo) {
+          const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
+          notifyTasks.push(
+            fetchImpl('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${resendKey}` },
+              body: JSON.stringify({
+                from: notifyFrom,
+                to: [notifyTo],
+                subject: `[BADGE VERIFIED DOFOLLOW] ${domain} -> 24h FAST-TRACK`,
+                text: [
+                  `Domain: ${domain}`,
+                  `Slug: ${finalSlug}`,
+                  `Verified Page: ${pageUrl}`,
+                  `GEO Score: ${geoScore}/100`,
+                  `Leaderboard Week: ${week} (Rank #${rankedItem?.rank ?? '-'}, Organic Score ${rankedItem?.organicScore ?? '-'})`,
+                  `Status: FASTTRACK_24H_ELIGIBLE`,
+                ].join('\n'),
+              }),
+            }).catch(() => null),
+          );
+        }
+        if (notifyTasks.length > 0) {
+          const done = Promise.allSettled(notifyTasks);
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(done);
+          else await done;
+        }
+      }
+
+      return {
+        slug: finalSlug,
+        week,
+        rank: rankedItem?.rank ?? null,
+        organicScore: rankedItem?.organicScore ?? null,
+        geoScore,
+        verifiedAt,
+        status: 'FASTTRACK_24H_ELIGIBLE',
+      };
+    }
+
+    // 4b. GET /api/badge/verify?domain=<domain> (and alias GET /v1/badge/verify?domain=<domain>)
+    if (p === '/api/badge/verify' || p === '/v1/badge/verify') {
+      if (request.method !== 'GET') return jsonResp({ ok: false, error: 'Method Not Allowed' }, 405);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'badgeverifyrl', 20);
+      if (!rl.allowed) {
+        return jsonResp({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Too many verification attempts (20/hr/IP). Try again next hour.' }, 429);
+      }
+
+      const rawDomain = String(url.searchParams.get('domain') || '').trim();
+      const domain = sanitizeDomain(rawDomain);
+      const slugInput = sanitizeSlug(url.searchParams.get('slug') || '');
+      const leadId = String(url.searchParams.get('leadId') || '').trim().slice(0, 64) || null;
+      if (!domain) {
+        return jsonResp({ ok: false, error: 'Valid domain query parameter is required (e.g. ?domain=acme.ai).' }, 400);
+      }
+      if (typeof safeFetch !== 'function') {
+        return jsonResp({ ok: false, error: 'Backlink verifier fetch helper unavailable.' }, 503);
+      }
+
+      const candidates = [`https://${domain}/`, `https://${domain}/pricing`];
+      let bestMatch = null;
+      const checkedUrls = [];
+
+      for (const target of candidates) {
+        let parsedUrl;
+        try {
+          parsedUrl = typeof validatePublicTargetUrl === 'function' ? validatePublicTargetUrl(target) : new URL(target);
+        } catch (err) {
+          return jsonResp({ ok: false, error: err instanceof Error ? err.message : 'Invalid target domain.' }, 400);
+        }
+        checkedUrls.push(parsedUrl.toString());
+        const fetchRes = await safeFetch(parsedUrl.toString(), { fetchImpl, timeoutMs: 4000, maxBytes: 262144 }).catch(() => null);
+        if (!fetchRes?.response?.ok) continue;
+        const det = detectUseAiToolsBadgeInHtml(fetchRes.text || '');
+        if (det.verified && det.isDofollowAnchor) {
+          bestMatch = { pageUrl: parsedUrl.toString(), detection: det };
+          break;
+        }
+        if (det.verified && !bestMatch) {
+          bestMatch = { pageUrl: parsedUrl.toString(), detection: det };
+        }
+      }
+
+      if (!bestMatch) {
+        return jsonResp({
+          ok: true,
+          domain,
+          verified: false,
+          isDofollowAnchor: false,
+          foundSvgBadge: false,
+          fastTrack24h: false,
+          checkedUrls,
+          message: 'No live useaitools.me link or badge found on homepage or /pricing. Paste the 1-line snippet in your homepage footer and click Verify.',
+        });
+      }
+
+      if (!bestMatch.detection.isDofollowAnchor) {
+        return jsonResp({
+          ok: true,
+          domain,
+          verified: true,
+          isDofollowAnchor: false,
+          foundSvgBadge: bestMatch.detection.foundSvgBadge,
+          relAttr: bestMatch.detection.relAttr,
+          fastTrack24h: false,
+          pageUrl: bestMatch.pageUrl,
+          message: 'Link detected with rel=nofollow/ugc/sponsored (or missing dofollow anchor). Remove nofollow to unlock 24h priority triage & +25 leaderboard pts.',
+        });
+      }
+
+      const persisted = await persistDofollowFastTrack({
+        domain,
+        slugInput,
+        leadId,
+        pageUrl: bestMatch.pageUrl,
+        detection: bestMatch.detection,
+      });
+
+      return jsonResp({
+        ok: true,
+        domain,
+        slug: persisted.slug,
+        verified: true,
+        isDofollowAnchor: true,
+        foundSvgBadge: bestMatch.detection.foundSvgBadge,
+        fastTrack24h: true,
+        status: persisted.status,
+        pageUrl: bestMatch.pageUrl,
+        leaderboardWeek: persisted.week,
+        rank: persisted.rank,
+        organicScore: persisted.organicScore,
+        message: 'Verified Dofollow badge! 24h priority review & weekly leaderboard unlocked.',
+      });
+    }
+
     // 5. POST /v1/badge/verify-backlink
     if (p === '/v1/badge/verify-backlink') {
       if (request.method !== 'POST') return jsonResp({ ok: false, error: 'Method Not Allowed' }, 405);
-      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'badgeverifyrl', 15);
+      const rl = await checkHourlyIpLimit(request, env, rateLimitMap, 'badgeverifyrl', 20);
       if (!rl.allowed) return jsonResp({ ok: false, error: 'RATE_LIMIT_EXCEEDED', message: 'Too many verification attempts. Try again next hour.' }, 429);
 
       const body = await readJsonBody(request);
       const pageUrl = String(body.pageUrl || body.url || '').trim();
       const slug = sanitizeSlug(body.slug || '');
+      const leadId = String(body.leadId || '').trim().slice(0, 64) || null;
       if (!pageUrl) return jsonResp({ ok: false, error: 'pageUrl is required (e.g. https://yourtool.ai/).' }, 400);
 
       let parsedUrl;
@@ -442,7 +685,7 @@ export function createBadgeFlywheelHandler({
       }
 
       if (!fetchRes?.response?.ok) {
-        return jsonResp({ ok: false, verified: false, httpStatus: fetchRes?.response?.status || 0, message: 'Target page returned a non-200 status.' }, 200);
+        return jsonResp({ ok: false, verified: false, fastTrack24h: false, httpStatus: fetchRes?.response?.status || 0, message: 'Target page returned a non-200 status.' }, 200);
       }
 
       const detection = detectUseAiToolsBadgeInHtml(fetchRes.text || '');
@@ -450,48 +693,53 @@ export function createBadgeFlywheelHandler({
         return jsonResp({
           ok: true,
           verified: false,
+          isDofollowAnchor: false,
+          fastTrack24h: false,
           domain: expectedDomain,
           pageUrl: parsedUrl.toString(),
           message: 'No live useaitools.me link or badge image found in raw SSR HTML. Paste the snippet in your homepage footer or pricing page and re-check.',
         });
       }
 
-      const verifiedAt = new Date().toISOString();
-      const entry = {
-        domain: expectedDomain,
-        slug: slug || null,
-        pageUrl: parsedUrl.toString(),
-        relAttr: detection.relAttr,
-        isDofollowAnchor: detection.isDofollowAnchor,
-        foundSvgBadge: detection.foundSvgBadge,
-        verifiedAt,
-      };
-      const existingList = (await kvGetJson(env, memoryKv, 'badge:verified_backlinks')) || [];
-      const nextList = [entry, ...existingList.filter((x) => x && x.domain !== expectedDomain)].slice(0, 500);
-      await kvPutJson(env, memoryKv, 'badge:verified_backlinks', nextList, BACKLINKS_TTL_SEC);
-
-      // Award +25 badgeVerified bonus on current ISO week leaderboard if slug is already listed
-      if (slug) {
-        const week = currentIsoWeek();
-        const lbKey = `lb:week:${week}`;
-        const lb = (await kvGetJson(env, memoryKv, lbKey)) || [];
-        let changed = false;
-        const updated = lb.map((row) => {
-          if (row && sanitizeSlug(row.slug) === slug && !row.badgeVerified) {
-            changed = true;
-            return { ...row, badgeVerified: true };
-          }
-          return row;
+      if (!detection.isDofollowAnchor) {
+        return jsonResp({
+          ok: true,
+          verified: true,
+          isDofollowAnchor: false,
+          foundSvgBadge: detection.foundSvgBadge,
+          relAttr: detection.relAttr,
+          fastTrack24h: false,
+          domain: expectedDomain,
+          pageUrl: parsedUrl.toString(),
+          message: 'Link detected with rel=nofollow/ugc/sponsored (or missing dofollow anchor). Remove nofollow to unlock 24h priority triage & +25 leaderboard pts.',
         });
-        if (changed) await kvPutJson(env, memoryKv, lbKey, updated, LEADERBOARD_TTL_SEC);
       }
+
+      const persisted = await persistDofollowFastTrack({
+        domain: expectedDomain,
+        slugInput: slug,
+        leadId,
+        pageUrl: parsedUrl.toString(),
+        detection,
+      });
 
       return jsonResp({
         ok: true,
         verified: true,
+        isDofollowAnchor: true,
+        foundSvgBadge: detection.foundSvgBadge,
         priorityBoost: true,
-        ...entry,
-        message: 'Live badge verified! Your domain is tagged for priority free-queue triage.',
+        fastTrack24h: true,
+        status: persisted.status,
+        domain: expectedDomain,
+        slug: persisted.slug,
+        pageUrl: parsedUrl.toString(),
+        relAttr: detection.relAttr,
+        verifiedAt: persisted.verifiedAt,
+        leaderboardWeek: persisted.week,
+        rank: persisted.rank,
+        organicScore: persisted.organicScore,
+        message: 'Verified Dofollow badge! 24h priority review & weekly leaderboard unlocked.',
       });
     }
 

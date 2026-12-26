@@ -18,7 +18,7 @@ import {
 } from './kdpMath.mjs';
 import { OPENAPI_YAML } from './openapiSpec.mjs';
 
-const SERVICE_VERSION = '1.5.5';
+const SERVICE_VERSION = '1.5.6';
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const TRACK_A_MCP_TOOLS = Object.freeze([
   {
@@ -672,6 +672,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               'GET /v1/badge/tool/:slug.svg',
               'GET /v1/badge/rank/:week/:slug.svg',
               'GET /v1/badge/embed',
+              'GET /api/badge/verify',
+              'GET /v1/badge/verify',
               'POST /v1/badge/verify-backlink',
               'GET /v1/leaderboard/weekly',
               'POST /v1/leaderboard/vote',
