@@ -518,7 +518,17 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
           Authorization: `Bearer ${resendKey}`,
         },
         body: JSON.stringify({ from: notifyFrom, to: [notifyTo], subject, text }),
-      }).catch(() => null),
+      })
+        .then((res) => {
+          if (res && !res.ok) {
+            console.warn(JSON.stringify({ event: 'lead_resend_non_2xx', channel: 'admin_alert', leadId: leadRecord.leadId, status: res.status }));
+          }
+          return res;
+        })
+        .catch(() => {
+          console.warn(JSON.stringify({ event: 'lead_resend_error', channel: 'admin_alert', leadId: leadRecord.leadId, status: 'network_error' }));
+          return null;
+        }),
     );
   }
   const shouldSendFounderReceipt =
@@ -545,7 +555,17 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
           text,
           html,
         }),
-      }).catch(() => null),
+      })
+        .then((res) => {
+          if (res && !res.ok) {
+            console.warn(JSON.stringify({ event: 'lead_resend_non_2xx', channel: 'founder_receipt', leadId: leadRecord.leadId, status: res.status }));
+          }
+          return res;
+        })
+        .catch(() => {
+          console.warn(JSON.stringify({ event: 'lead_resend_error', channel: 'founder_receipt', leadId: leadRecord.leadId, status: 'network_error' }));
+          return null;
+        }),
     );
   }
   const revopsToken = String(env?.REVOPS_ADMIN_TOKEN || '').trim();

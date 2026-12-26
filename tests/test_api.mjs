@@ -1419,4 +1419,44 @@ test('POST /v1/leads separates /advertise/ custom inquiries via validated offerC
     env,
   );
   assert.equal(r4.status, 400);
+
+  // 7. Non-2xx Resend failure logs only leadId + status (no PII, no automatic retry)
+  const warns = [];
+  const origWarn = console.warn;
+  let resendAttempts = 0;
+  console.warn = (msg) => warns.push(String(msg));
+  try {
+    const wFail = createHandler({
+      fetchImpl: async (url) => {
+        if (String(url) === 'https://api.resend.com/emails') {
+          resendAttempts += 1;
+          return new Response('rate limited', { status: 429 });
+        }
+        return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      },
+    });
+    const rFail = await wFail.fetch(
+      new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.50' },
+        body: JSON.stringify({
+          workEmail: 'secretbuyer@zeta.io',
+          domain: 'zeta.io',
+          packageTier: 'custom',
+          sourcePage: '/advertise/',
+          note: '[Selected: Agency 5-Slot Pack ($196/mo)] test non-2xx log',
+        }),
+      }),
+      env,
+    );
+    assert.equal(rFail.status, 201);
+    const failJson = await rFail.json();
+    assert.equal(resendAttempts, 1, 'No automatic retry on non-2xx Resend response');
+    const logObj = JSON.parse(warns.find((x) => x.includes('lead_resend_non_2xx')) || '{}');
+    assert.equal(logObj.leadId, failJson.leadId);
+    assert.equal(logObj.status, 429);
+    assert.equal(warns.join(' ').includes('secretbuyer@zeta.io'), false, 'Must not log recipient email');
+  } finally {
+    console.warn = origWarn;
+  }
 });
