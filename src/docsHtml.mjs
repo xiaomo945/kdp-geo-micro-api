@@ -73,7 +73,7 @@ export function renderTrackADocsHtml(origin, { tools = [] } = {}) {
 
     <div class="cta-box">
       <strong>Want 4-hour express launch + custom /llms.txt &amp; JSON-LD @graph?</strong>
-      <p class="muted" style="margin-top:6px;color:#d1fae5;">Skip the 14-30 day free editorial queue with our $49 Express Launch or explore monthly B2B sponsorship &amp; GEO Sprint packages on UseAITools.me (PayPal or Corporate Invoice).</p>
+      <p class="muted" style="margin-top:6px;color:#d1fae5;">Skip the 14-30 day free editorial queue with our $49 Express Launch or explore monthly B2B sponsorship &amp; GEO Sprint packages on UseAITools.me (Corporate Invoice or Bank Transfer).</p>
       <div class="btns">
         <a class="btn btn-primary" href="https://useaitools.me/submit/?tier=fast49" target="_blank" rel="noopener">Express Launch ($49)</a>
         <a class="btn btn-secondary" href="https://useaitools.me/audit/" target="_blank" rel="noopener">Free Web GEO Auditor</a>

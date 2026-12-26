@@ -716,7 +716,8 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
   assert.equal(founderEmail.reply_to, 'support@useaitools.me');
   assert.ok(founderEmail.text.includes('HTTP 404'));
   assert.ok(founderEmail.text.includes('Reply "49"') && founderEmail.text.includes('Reply "199"'));
-  assert.ok(founderEmail.text.includes('PayPal'));
+  assert.ok(founderEmail.text.includes('formal PDF invoice'));
+  assert.ok(!/paypal/i.test(founderEmail.text));
   assert.equal(
     new RegExp(['creem\\.io', ['tryouraitools', 'com'].join('\\.'), 'perm' + 'anent', 'life' + 'time', 'for' + 'ever', '\\u2014'].join('|'), 'i').test(founderEmail.text),
     false,
@@ -990,7 +991,8 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
   assert.ok(whaleEmails[1].subject.includes('2 domains'));
   assert.ok(whaleEmails[1].text.includes('Reply "149"') && whaleEmails[1].text.includes('Reply "249"') && whaleEmails[1].text.includes('Reply "399"'));
   assert.ok(whaleEmails[1].text.includes('tool1.whalelabs.ai') && whaleEmails[1].text.includes('tool2.whalelabs.ai'));
-  assert.ok(whaleEmails[1].html.includes('PayPal, Payoneer, or Invoice'));
+  assert.ok(whaleEmails[1].html.includes('formal PDF Invoice, Payoneer, or corporate card link'));
+  assert.ok(!/paypal/i.test(whaleEmails[1].html));
   assert.equal(
     new RegExp(['creem\\.io', ['tryouraitools', 'com'].join('\\.'), 'perm' + 'anent', 'life' + 'time', 'for' + 'ever', '\\u2014'].join('|'), 'i').test(
       whaleEmails[1].text + '\n' + whaleEmails[1].html,

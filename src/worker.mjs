@@ -240,14 +240,14 @@ function buildFounderReceiptEmail(leadRecord) {
     ? [
         `We noticed your team submitted ${batchDomains.length} domains in the last 24 hours (${displayDomains}).`,
         'To keep your inbox clean, we consolidated your multi-tool options into one Studio summary and paused repetitive per-domain emails:',
-        '- Reply "149" to this email: Studio 5-Tool Pass ($149/yr, 12-month term) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code for up to 5 AI tools (PayPal, Payoneer, or Corporate Invoice sent immediately on reply).',
-        '- Reply "249" to this email: Studio 10-Tool Pass ($249/yr, 12-month term) for up to 10 portfolio tools with verified GEO badges & priority indexing (PayPal, Payoneer, or Corporate Invoice).',
-        '- Reply "399" to this email: Studio All-Access Pass ($399/yr, 12-month term) for up to 15 tools + 2 featured spotlight slots & quarterly /llms-full.txt refreshes (PayPal, Payoneer, or Corporate Invoice).',
+        '- Reply "149" to this email: Studio 5-Tool Pass ($149/yr, 12-month term) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code for up to 5 AI tools (formal PDF invoice, Payoneer bank transfer, or corporate card link sent immediately on reply).',
+        '- Reply "249" to this email: Studio 10-Tool Pass ($249/yr, 12-month term) for up to 10 portfolio tools with verified GEO badges & priority indexing (formal PDF invoice, Payoneer bank transfer, or corporate card link).',
+        '- Reply "399" to this email: Studio All-Access Pass ($399/yr, 12-month term) for up to 15 tools + 2 featured spotlight slots & quarterly /llms-full.txt refreshes (formal PDF invoice, Payoneer bank transfer, or corporate card link).',
       ]
     : [
         'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
-        '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a PayPal invoice).',
-        '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, PayPal invoice sent on reply).',
+        '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a formal PDF invoice or Payoneer transfer link).',
+        '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, formal PDF invoice or Payoneer transfer link sent on reply).',
       ];
 
   const text = [
@@ -289,16 +289,16 @@ function buildFounderReceiptEmail(leadRecord) {
       <strong>Studio Multi-Tool Options (${escapeXml(batchDomains.length)} domains received: ${escapeXml(displayDomains)}):</strong>
       <p style="margin:6px 0 8px;">To keep your inbox clean, we consolidated your studio options here and paused repetitive per-domain emails:</p>
       <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"149"</strong>: <strong>Studio 5-Tool Pass ($149/yr, 12-month term)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 5 tools (PayPal, Payoneer, or Invoice).</li>
-        <li>Reply <strong>"249"</strong>: <strong>Studio 10-Tool Pass ($249/yr, 12-month term)</strong>, express launch + verified GEO badges for up to 10 portfolio tools (PayPal, Payoneer, or Invoice).</li>
-        <li>Reply <strong>"399"</strong>: <strong>Studio All-Access Pass ($399/yr, 12-month term)</strong>, up to 15 tools + 2 spotlight placements &amp; quarterly <code>/llms-full.txt</code> refreshes (PayPal, Payoneer, or Invoice).</li>
+        <li>Reply <strong>"149"</strong>: <strong>Studio 5-Tool Pass ($149/yr, 12-month term)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 5 tools (formal PDF Invoice, Payoneer, or corporate card link).</li>
+        <li>Reply <strong>"249"</strong>: <strong>Studio 10-Tool Pass ($249/yr, 12-month term)</strong>, express launch + verified GEO badges for up to 10 portfolio tools (formal PDF Invoice, Payoneer, or corporate card link).</li>
+        <li>Reply <strong>"399"</strong>: <strong>Studio All-Access Pass ($399/yr, 12-month term)</strong>, up to 15 tools + 2 spotlight placements &amp; quarterly <code>/llms-full.txt</code> refreshes (formal PDF Invoice, Payoneer, or corporate card link).</li>
       </ul>
     </div>`
     : `<div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
       <strong>Skip the 14-30 business day free queue and fix these gaps today:</strong>
       <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (PayPal invoice sent immediately on reply).</li>
-        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, PayPal invoice sent on reply).</li>
+        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (formal PDF invoice or Payoneer transfer link sent immediately on reply).</li>
+        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, formal PDF invoice or Payoneer transfer link sent on reply).</li>
       </ul>
     </div>`;
 
