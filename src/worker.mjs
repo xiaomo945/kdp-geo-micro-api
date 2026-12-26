@@ -17,8 +17,9 @@ import {
   estimateUsPaperbackRoyalty,
 } from './kdpMath.mjs';
 import { OPENAPI_YAML } from './openapiSpec.mjs';
+import { renderTrackADocsHtml } from './docsHtml.mjs';
 
-const SERVICE_VERSION = '1.5.6';
+const SERVICE_VERSION = '1.5.7';
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const TRACK_A_MCP_TOOLS = Object.freeze([
   {
@@ -660,6 +661,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             protocolVersion: MCP_PROTOCOL_VERSION,
             endpoints: [
               'GET /health',
+              'GET /docs',
               'GET /openapi.yaml',
               'GET /.well-known/mcp.json',
               'POST /mcp',
@@ -693,6 +695,10 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               article50_inspector: 'https://useaiimage.com/',
             },
           });
+        }
+
+        if (request.method === 'GET' && (url.pathname === '/docs' || url.pathname === '/docs/')) {
+          return renderTrackADocsHtml(url.origin, { tools: TRACK_A_MCP_TOOLS });
         }
 
         if (request.method === 'GET' && url.pathname === '/.well-known/mcp.json') {
