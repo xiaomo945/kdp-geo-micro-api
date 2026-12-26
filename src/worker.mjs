@@ -951,6 +951,27 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           });
         }
 
+        if (request.method === 'GET' && url.pathname === '/openapi.json') {
+          return jsonResponse({
+            openapi: '3.1.0',
+            info: {
+              title: 'UseAITools.me B2B AI-GEO Audit, Verified Badge & KDP Preflight API',
+              version: SERVICE_VERSION,
+              description: 'Deterministic 100-point AI-GEO readiness audit (/llms.txt, /llms-full.txt, JSON-LD @graph, SSR pricing, robots.txt AI crawlers), live verified SVG badges, and KDP preflight calculations.',
+            },
+            servers: [{ url: url.origin }],
+            paths: {
+              '/health': { get: { summary: 'Service health check', responses: { '200': { description: 'OK' } } } },
+              '/docs': { get: { summary: 'Interactive Track A HTML documentation', responses: { '200': { description: 'HTML docs' } } } },
+              '/.well-known/mcp.json': { get: { summary: 'MCP discovery card', responses: { '200': { description: 'MCP manifest' } } } },
+              '/mcp': { post: { summary: 'Streamable-HTTP MCP JSON-RPC 2.0 endpoint (5 free audits/day)', responses: { '200': { description: 'JSON-RPC response' }, '429': { description: 'Daily free quota reached' } } } },
+              '/v1/public/geo-quick-check': { get: { summary: 'Live public 100-pt GEO audit for any domain', responses: { '200': { description: 'GEO audit JSON' } } } },
+              '/v1/badge/embed': { get: { summary: 'HTML, Markdown, and JSX verified GEO SVG badge snippets', responses: { '200': { description: 'Embed snippets JSON' } } } },
+              '/api/badge/verify': { get: { summary: 'Verify live backlink placement for queue-skip badge program', responses: { '200': { description: 'Verification JSON' } } } },
+            },
+          });
+        }
+
         if (url.pathname === '/v1/public/geo-quick-check') {
           if (request.method !== 'POST' && request.method !== 'GET') {
             return jsonResponse({ ok: false, error: 'Method Not Allowed. Use POST or GET.' }, 405);
