@@ -170,7 +170,13 @@ const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
   '[Newsletter Sponsor $199/issue]',
   '[Newsletter 4-Issue Flight $699]',
   '[Newsletter 12-Issue Flight $1,990]',
+  '[Selected: Co-Research ($999/qtr) / Agency]',
+  '[Selected: Verified Challenger GEO & TCO Pack - Co-Research ($999/qtr)]',
+  '[Selected: Co-Research Challenger ($999/qtr)]',
+  '[Selected: Agency 5-Slot Pack ($196/mo)]',
+  '[Selected: Agency 10-Slot Pack ($343/mo)]',
 ]);
+const ADVERTISE_SOURCE_RX = /^\/advertise(?:\/|$|\?|#)/i;
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
 function classifyLeadNotification(leadRecord) {
@@ -190,7 +196,7 @@ function classifyLeadNotification(leadRecord) {
 
   // Strictly scoped to /advertise/ + validated offerCode or bracketed catalog prefix.
   // Never globally remap free /submit/ packageTier=custom as paid intent.
-  if (sourcePage.startsWith('/advertise')) {
+  if (ADVERTISE_SOURCE_RX.test(sourcePage)) {
     if (offerCode && ADVERTISE_OFFER_CATALOG.has(offerCode)) {
       return {
         kind: 'advertise_inquiry',

@@ -1357,7 +1357,53 @@ test('POST /v1/leads separates /advertise/ custom inquiries via validated offerC
   const afterFree = sentEmails.filter((e) => e.to && e.to.includes('ops@useaitools.me')).length;
   assert.equal(afterFree, beforeFree, 'Free /submit/ custom must NOT trigger admin paid/ad alert');
 
-  // 4. Invalid offerCode rejected with HTTP 400
+  // 4. All 5 CRO v6 Rev 2 Agency / Co-Research exact [Selected: ...] prefixes trigger AD INQUIRY on /advertise/ (with ?query allowed)
+  const extraPrefixes = [
+    '[Selected: Co-Research ($999/qtr) / Agency]',
+    '[Selected: Verified Challenger GEO & TCO Pack - Co-Research ($999/qtr)]',
+    '[Selected: Co-Research Challenger ($999/qtr)]',
+    '[Selected: Agency 5-Slot Pack ($196/mo)]',
+    '[Selected: Agency 10-Slot Pack ($343/mo)]',
+  ];
+  for (let i = 0; i < extraPrefixes.length; i += 1) {
+    const rx = await w.fetch(
+      new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': `203.0.113.${31 + i}` },
+        body: JSON.stringify({
+          workEmail: `agency${i}@co.io`,
+          domain: `agency${i}.io`,
+          packageTier: 'custom',
+          sourcePage: i === 0 ? '/advertise?ref=planner' : '/advertise/',
+          note: `${extraPrefixes[i]} Q1 reservation.`,
+        }),
+      }),
+      env,
+    );
+    assert.equal(rx.status, 201);
+  }
+  assert.equal(sentEmails.filter((e) => e.subject && e.subject.includes('[NEW AD INQUIRY custom]')).length, 7);
+
+  // 5. Lookalike path /advertiser-faq must NOT trigger AD INQUIRY alert
+  const beforeLookalike = sentEmails.filter((e) => e.to && e.to.includes('ops@useaitools.me')).length;
+  const rLookalike = await w.fetch(
+    new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.40' },
+      body: JSON.stringify({
+        workEmail: 'faq@epsilon.io',
+        domain: 'epsilon.io',
+        packageTier: 'custom',
+        sourcePage: '/advertiser-faq',
+        note: '[Selected: Agency 10-Slot Pack ($343/mo)] Test.',
+      }),
+    }),
+    env,
+  );
+  assert.equal(rLookalike.status, 201);
+  assert.equal(sentEmails.filter((e) => e.to && e.to.includes('ops@useaitools.me')).length, beforeLookalike);
+
+  // 6. Invalid offerCode rejected with HTTP 400
   const r4 = await w.fetch(
     new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
       method: 'POST',
