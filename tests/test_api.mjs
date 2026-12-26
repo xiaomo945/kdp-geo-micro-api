@@ -1086,4 +1086,74 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
     whaleEnv,
   );
   assert.equal(wOto.status, 201);
+
+  // 14. Pure Track A Streamable-HTTP MCP (/mcp + /.well-known/mcp.json): anonymous initialize & tools/list (200),
+  // zero KV writes, 5/day in-memory limit + Track A only CTA (0 Creem / 0 cross-domain)
+  const mcpKvPutsBefore = kvPutCount;
+  const wkRes = await calWorker.fetch(new Request('https://api.useaitools.me/.well-known/mcp.json'), {
+    ALLOW_UNAUTHENTICATED_DEMO: 'false',
+    RAPIDAPI_PROXY_SECRET: 'strict-secret',
+    RATE_LIMIT_KV: countedKv,
+  });
+  assert.equal(wkRes.status, 200);
+  const wkJson = await wkRes.json();
+  assert.equal(wkJson.transport.endpoint, 'https://api.useaitools.me/mcp');
+
+  const initRes = await calWorker.fetch(
+    new Request('https://api.useaitools.me/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    }),
+    { ALLOW_UNAUTHENTICATED_DEMO: 'false', RAPIDAPI_PROXY_SECRET: 'strict-secret', RATE_LIMIT_KV: countedKv },
+  );
+  assert.equal(initRes.status, 200);
+  assert.equal((await initRes.json()).result.protocolVersion, '2024-11-05');
+
+  const listRes = await calWorker.fetch(
+    new Request('https://api.useaitools.me/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    }),
+    { ALLOW_UNAUTHENTICATED_DEMO: 'false', RAPIDAPI_PROXY_SECRET: 'strict-secret', RATE_LIMIT_KV: countedKv },
+  );
+  assert.equal(listRes.status, 200);
+  assert.equal((await listRes.json()).result.tools.length, 3);
+
+  const auditCall1 = await calWorker.fetch(
+    new Request('https://api.useaitools.me/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.222' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'geo-ai-readiness-audit', arguments: { domain: 'benchmark.ai' } },
+      }),
+    }),
+    { ALLOW_UNAUTHENTICATED_DEMO: 'false', RAPIDAPI_PROXY_SECRET: 'strict-secret', MCP_GEO_DAILY_LIMIT: '1', RATE_LIMIT_KV: countedKv },
+  );
+  assert.equal(auditCall1.status, 200);
+  const a1Text = (await auditCall1.json()).result.content[0].text;
+  assert.ok(a1Text.includes('https://useaitools.me/submit/?tier=fast49'));
+  assert.ok(a1Text.includes('https://api.useaitools.me/v1/badge/geo/benchmark.ai.svg'));
+
+  const auditCall2 = await calWorker.fetch(
+    new Request('https://api.useaitools.me/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.222' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'geo-ai-readiness-audit', arguments: { domain: 'benchmark.ai' } },
+      }),
+    }),
+    { ALLOW_UNAUTHENTICATED_DEMO: 'false', RAPIDAPI_PROXY_SECRET: 'strict-secret', MCP_GEO_DAILY_LIMIT: '1', RATE_LIMIT_KV: countedKv },
+  );
+  assert.equal(auditCall2.status, 429);
+  const a2Json = await auditCall2.json();
+  assert.equal(a2Json.error.data.fastTrackUrl, 'https://useaitools.me/submit/?tier=fast49');
+  assert.equal(kvPutCount, mcpKvPutsBefore, 'MCP initialize/list/call must cause ZERO KV writes');
 });

@@ -8,8 +8,8 @@ import {
   safeFetch,
   validatePublicTargetUrl,
 } from './geoAuditor.mjs';
-import { createBadgeFlywheelHandler } from './badgeWorkerRoutes.mjs';
-import { escapeXml } from './badgeRenderer.mjs';
+import { createBadgeFlywheelHandler, rankWeeklyEntries } from './badgeWorkerRoutes.mjs';
+import { buildEmbedSnippets, currentIsoWeek, escapeXml, sanitizeWeek } from './badgeRenderer.mjs';
 import { buildReceipt241BadgeAddOn } from './receipt241BadgePatch.mjs';
 import {
   auditPdfBleedAndGutter,
@@ -18,10 +18,53 @@ import {
 } from './kdpMath.mjs';
 import { OPENAPI_YAML } from './openapiSpec.mjs';
 
+const SERVICE_VERSION = '1.5.4';
+const MCP_PROTOCOL_VERSION = '2024-11-05';
+const TRACK_A_MCP_TOOLS = Object.freeze([
+  {
+    name: 'geo-ai-readiness-audit',
+    description:
+      'Audit any public B2B domain against the 100-point enterprise AI-GEO rubric (/llms.txt, /llms-full.txt, JSON-LD @graph + SoftwareApplication, SSR Pricing + Offer, and robots.txt AI crawler allowances).',
+    inputSchema: {
+      type: 'object',
+      required: ['domain'],
+      properties: {
+        domain: { type: 'string', description: 'Public domain or URL (e.g. stripe.com)' },
+      },
+    },
+  },
+  {
+    name: 'weekly-ai-tools-leaderboard',
+    description:
+      'Fetch the current weekly UseAITools.me B2B AI tools GEO leaderboard rankings and organic scores.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        week: { type: 'string', description: 'Optional ISO week (e.g. 2026-W52); defaults to current week' },
+      },
+    },
+  },
+  {
+    name: 'geo-badge-embed-snippets',
+    description:
+      'Generate zero-JS HTML, Markdown, and JSX embed snippets for a live verified UseAITools.me AI-GEO SVG badge.',
+    inputSchema: {
+      type: 'object',
+      required: ['domain'],
+      properties: {
+        domain: { type: 'string', description: 'Public tool domain (e.g. acme.ai)' },
+        slug: { type: 'string', description: 'Optional UseAITools.me tool slug' },
+        theme: { type: 'string', enum: ['dark', 'light'] },
+        style: { type: 'string', enum: ['pill', 'flat', 'compact'] },
+      },
+    },
+  },
+]);
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-RapidAPI-Proxy-Secret, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, X-RapidAPI-Proxy-Secret, Authorization, Mcp-Session-Id',
   'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset',
 };
 
@@ -570,10 +613,14 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return jsonResponse({
             ok: true,
             service: 'kdp-geo-micro-api',
-            version: '1.5.3',
+            version: SERVICE_VERSION,
+            protocol: 'mcp-streamable-http',
+            protocolVersion: MCP_PROTOCOL_VERSION,
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
+              'GET /.well-known/mcp.json',
+              'POST /mcp',
               'POST /v1/public/geo-quick-check',
               'GET /v1/public/geo-quick-check?domain=example.com',
               'POST /v1/public/geo-sprint-lead',
@@ -602,6 +649,192 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               article50_inspector: 'https://useaiimage.com/',
             },
           });
+        }
+
+        if (request.method === 'GET' && url.pathname === '/.well-known/mcp.json') {
+          return jsonResponse({
+            schemaVersion: '1.0',
+            name: 'useaitools-geo-audit-mcp',
+            title: 'UseAITools.me B2B AI-GEO Audit, Leaderboard & Verified Badge MCP',
+            version: SERVICE_VERSION,
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            transport: { type: 'streamable-http', endpoint: `${url.origin}/mcp` },
+            authentication: { type: 'optional', freeDailyQuota: 5 },
+            tools: TRACK_A_MCP_TOOLS,
+            homepage: 'https://useaitools.me/audit/',
+          });
+        }
+
+        if (url.pathname === '/mcp') {
+          if (request.method !== 'POST') {
+            return jsonResponse({ ok: false, error: 'Method Not Allowed. Use POST JSON-RPC 2.0 on /mcp.' }, 405);
+          }
+          let rpc;
+          try {
+            rpc = await readJsonBody(request);
+          } catch (err) {
+            return jsonResponse(
+              { jsonrpc: '2.0', id: null, error: { code: -32700, message: err instanceof Error ? err.message : 'Invalid JSON' } },
+              400,
+            );
+          }
+          if (!rpc || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
+            return jsonResponse({ jsonrpc: '2.0', id: rpc?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' } }, 400);
+          }
+          const id = rpc.id ?? null;
+          if (rpc.method === 'initialize') {
+            return jsonResponse({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                protocolVersion: MCP_PROTOCOL_VERSION,
+                serverInfo: { name: 'useaitools-geo-audit-mcp', version: SERVICE_VERSION },
+                capabilities: { tools: {} },
+              },
+            });
+          }
+          if (rpc.method === 'notifications/initialized') {
+            return new Response(null, { status: 202, headers: CORS_HEADERS });
+          }
+          if (rpc.method === 'ping') {
+            return jsonResponse({ jsonrpc: '2.0', id, result: {} });
+          }
+          if (rpc.method === 'tools/list') {
+            return jsonResponse({ jsonrpc: '2.0', id, result: { tools: TRACK_A_MCP_TOOLS } });
+          }
+          if (rpc.method !== 'tools/call') {
+            return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${rpc.method}` } });
+          }
+
+          const toolName = String(rpc?.params?.name || '');
+          const args = rpc?.params?.arguments && typeof rpc.params.arguments === 'object' ? rpc.params.arguments : {};
+
+          if (toolName === 'weekly-ai-tools-leaderboard') {
+            const week = sanitizeWeek(args.week || '') || currentIsoWeek();
+            const entries = (await kvGetJson(env, `lb:week:${week}`)) || [];
+            const { organic, sponsored } = rankWeeklyEntries(entries);
+            return jsonResponse({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      week,
+                      count: organic.length,
+                      leaderboardUrl: 'https://useaitools.me/leaderboard/',
+                      submitFastTrackUrl: 'https://useaitools.me/submit/?tier=fast49',
+                      organic: organic.slice(0, 30),
+                      sponsored,
+                    }),
+                  },
+                ],
+                isError: false,
+              },
+            });
+          }
+
+          if (toolName === 'geo-badge-embed-snippets') {
+            const domain = String(args.domain || '').trim();
+            if (!domain) {
+              return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32602, message: 'domain is required' } }, 400);
+            }
+            const embed = buildEmbedSnippets({
+              domain,
+              slug: args.slug || null,
+              theme: args.theme || 'dark',
+              style: args.style || 'pill',
+            });
+            return jsonResponse({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      ...embed,
+                      fastTrackUrl: 'https://useaitools.me/submit/?tier=fast49',
+                    }),
+                  },
+                ],
+                isError: false,
+              },
+            });
+          }
+
+          if (toolName === 'geo-ai-readiness-audit') {
+            const domainInput = String(args.domain || args.url || '').trim();
+            if (!domainInput) {
+              return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32602, message: 'domain is required' } }, 400);
+            }
+            const rl = await checkAndIncrementPublicRateLimit(
+              request,
+              { ...env, PUBLIC_GEO_DAILY_LIMIT: env?.MCP_GEO_DAILY_LIMIT || '5' },
+              new Date(),
+              handlerRateMap,
+            );
+            const rlHeaders = {
+              'X-RateLimit-Limit': String(rl.limit),
+              'X-RateLimit-Remaining': String(rl.remaining),
+              'X-RateLimit-Reset': rl.resetAt,
+            };
+            if (!rl.allowed) {
+              return jsonResponse(
+                {
+                  jsonrpc: '2.0',
+                  id,
+                  error: {
+                    code: -32029,
+                    message: `Daily free GEO MCP audit limit (${rl.limit}/day) reached. Skip the queue & get custom /llms.txt + JSON-LD @graph delivery ($49 Express) at https://useaitools.me/submit/?tier=fast49 or book a full B2B GEO Sprint at https://useaitools.me/advertise/.`,
+                    data: {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      limit: rl.limit,
+                      remaining: 0,
+                      resetAt: rl.resetAt,
+                      fastTrackUrl: 'https://useaitools.me/submit/?tier=fast49',
+                      enterpriseSprintUrl: 'https://useaitools.me/advertise/',
+                    },
+                  },
+                },
+                429,
+                rlHeaders,
+              );
+            }
+            const report = await runPublicGeoQuickCheck(domainInput, {
+              fetchImpl,
+              maxBytes: Math.min(Number(env?.MAX_FETCH_BYTES) || 524288, 262144),
+            });
+            const embed = buildEmbedSnippets({ domain: report.domain, theme: 'dark', style: 'pill' });
+            return jsonResponse(
+              {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        ok: true,
+                        ...report,
+                        verifiedBadgeSvgUrl: embed.badgeUrl,
+                        fastTrackUrl: 'https://useaitools.me/submit/?tier=fast49',
+                        badgesPortalUrl: 'https://useaitools.me/badges/',
+                      }),
+                    },
+                  ],
+                  isError: false,
+                },
+              },
+              200,
+              rlHeaders,
+            );
+          }
+
+          return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${toolName}` } });
         }
 
         const badgeRes = await handleBadgeAndFlywheel(request, env, ctx);
@@ -812,7 +1045,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             liveAudit,
             sendFounderReceipt,
             receiptMode,
-            submittedDomains24h: combinedDomains,
+            // Only list domains belonging to the same emailHash in founder emails (prevents shared-NAT cross-email bleed)
+            submittedDomains24h,
             ipHash: rl.ipHash,
             country: request.headers.get('cf-ipcountry') || null,
           };
