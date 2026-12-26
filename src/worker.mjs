@@ -298,7 +298,7 @@ function buildFounderReceiptEmail(leadRecord) {
       ? leadRecord.submittedDomains24h
       : [leadRecord.domain];
 
-  const subject = isStudioBatch
+  const subject = isStudioBatch && !PAID_ALERT_TIERS.has(leadRecord.packageTier)
     ? `Multi-tool submission received (${batchDomains.length} domains) + Studio Batch Pass options (${leadRecord.leadId})`
     : `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
 
@@ -307,18 +307,24 @@ function buildFounderReceiptEmail(leadRecord) {
       ? `${batchDomains.slice(0, 10).join(', ')} (+${batchDomains.length - 10} more)`
       : batchDomains.join(', ');
 
-  const offerLinesText = isStudioBatch
+  const paidRequest = PAID_ALERT_TIERS.has(leadRecord.packageTier);
+  const closing = paidRequest
+    ? 'Your request is recorded. This is not a payment confirmation. We will confirm scope and billing separately.'
+    : 'No action needed if you prefer to remain in the standard free editorial queue.';
+  const offerLinesText = paidRequest ? [] : isStudioBatch
     ? [
-        `We noticed your team submitted ${batchDomains.length} domains in the last 24 hours (${displayDomains}).`,
-        'To keep your inbox clean, we consolidated your multi-tool options into one Studio summary and paused repetitive per-domain emails:',
-        '- Reply "149" to this email: Studio 5-Tool Pass ($149/yr, 12-month term) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code for up to 5 AI tools (formal PDF invoice, Payoneer bank transfer, or corporate card link sent immediately on reply).',
-        '- Reply "249" to this email: Studio 10-Tool Pass ($249/yr, 12-month term) for up to 10 portfolio tools with verified GEO badges & priority indexing (formal PDF invoice, Payoneer bank transfer, or corporate card link).',
-        '- Reply "399" to this email: Studio All-Access Pass ($399/yr, 12-month term) for up to 15 tools + 2 featured spotlight slots & quarterly /llms-full.txt refreshes (formal PDF invoice, Payoneer bank transfer, or corporate card link).',
+        'Submissions associated with this email in the last 24 hours: ' + displayDomains,
+        'Optional studio plans, subject to eligibility and availability:',
+        'Reply "149" for up to 5 tools ($149/yr, 12-month term).',
+        'Reply "249" for up to 10 tools ($249/yr, 12-month term).',
+        'Reply "399" for up to 15 tools ($399/yr, 12-month term).',
+        'Request a written scope first. Billing options include formal PDF Invoice, Payoneer, or corporate card link.',
       ]
     : [
-        'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
-        '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a formal PDF invoice or Payoneer transfer link).',
-        '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, formal PDF invoice or Payoneer transfer link sent on reply).',
+        'Standard review is free and normally takes 14-30 business days.',
+        'Reply "49" for a one-time $49 Fast-Track Review in 24-48 hours. Full refund if not approved.',
+        'Reply "199" to ask about the $199 homepage Spotlight for 30 days, subject to availability.',
+        'We can send a formal PDF invoice after confirming the scope. Neither option guarantees search rankings or AI citations.',
       ];
 
   const text = [
@@ -341,7 +347,7 @@ function buildFounderReceiptEmail(leadRecord) {
     '',
     badgeAddOn.textBlock,
     '',
-    'No action needed if you prefer to remain in the standard free editorial queue.',
+    closing,
     '',
     'Best regards,',
     'UseAITools.me Editorial Desk',
@@ -355,23 +361,7 @@ function buildFounderReceiptEmail(leadRecord) {
       ? audit.gaps.map((g) => `<li style="margin:4px 0;">${escapeXml(g)}</li>`).join('')
       : '<li>None detected on initial 3.5s edge scan.</li>';
 
-  const offerBoxHtml = isStudioBatch
-    ? `<div style="padding:14px 16px;border-radius:10px;background:#eef2ff;border:1px solid #6366f1;font-size:13.5px;margin-bottom:16px;">
-      <strong>Studio Multi-Tool Options (${escapeXml(batchDomains.length)} domains received: ${escapeXml(displayDomains)}):</strong>
-      <p style="margin:6px 0 8px;">To keep your inbox clean, we consolidated your studio options here and paused repetitive per-domain emails:</p>
-      <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"149"</strong>: <strong>Studio 5-Tool Pass ($149/yr, 12-month term)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 5 tools (formal PDF Invoice, Payoneer, or corporate card link).</li>
-        <li>Reply <strong>"249"</strong>: <strong>Studio 10-Tool Pass ($249/yr, 12-month term)</strong>, express launch + verified GEO badges for up to 10 portfolio tools (formal PDF Invoice, Payoneer, or corporate card link).</li>
-        <li>Reply <strong>"399"</strong>: <strong>Studio All-Access Pass ($399/yr, 12-month term)</strong>, up to 15 tools + 2 spotlight placements &amp; quarterly <code>/llms-full.txt</code> refreshes (formal PDF Invoice, Payoneer, or corporate card link).</li>
-      </ul>
-    </div>`
-    : `<div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
-      <strong>Skip the 14-30 business day free queue and fix these gaps today:</strong>
-      <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (formal PDF invoice or Payoneer transfer link sent immediately on reply).</li>
-        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, formal PDF invoice or Payoneer transfer link sent on reply).</li>
-      </ul>
-    </div>`;
+  const offerBoxHtml = offerLinesText.map((line) => '<p>' + escapeXml(line) + '</p>').join('');
 
   const html = `<!doctype html>
 <html lang="en">
@@ -394,7 +384,7 @@ function buildFounderReceiptEmail(leadRecord) {
     </div>
     ${offerBoxHtml}
     ${badgeAddOn.htmlBlock}
-    <p style="margin:16px 0 0;font-size:13px;color:#475569;">No action needed if you prefer to remain in the standard free editorial queue.<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
+    <p style="margin:16px 0 0;font-size:13px;color:#475569;">${escapeXml(closing)}<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
   </div>
 </body>
 </html>`;
@@ -474,6 +464,12 @@ async function kvPutJson(env, key, value, expirationTtl) {
   }
 }
 
+function queueFounderReceipt(record, env) {
+  return Boolean(String(env?.RESEND_API_KEY || '').trim() &&
+    String(env?.ENABLE_FOUNDER_RECEIPT || 'true').trim().toLowerCase() !== 'false' &&
+    record.sendFounderReceipt && isSafeFounderReceiptEmail(record.workEmail));
+}
+
 async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   const tasks = [];
   const webhookUrl = String(env?.LEAD_NOTIFY_WEBHOOK_URL || '').trim();
@@ -520,7 +516,9 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
         body: JSON.stringify({ from: notifyFrom, to: [notifyTo], subject, text }),
       })
         .then((res) => {
-          if (res && !res.ok) {
+          if (res?.ok) {
+            console.log(JSON.stringify({ event: 'lead_resend_accepted', channel: 'admin_alert', leadId: leadRecord.leadId, status: res.status }));
+          } else if (res) {
             console.warn(JSON.stringify({ event: 'lead_resend_non_2xx', channel: 'admin_alert', leadId: leadRecord.leadId, status: res.status }));
           }
           return res;
@@ -531,11 +529,10 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
         }),
     );
   }
-  const shouldSendFounderReceipt =
-    resendKey &&
-    String(env?.ENABLE_FOUNDER_RECEIPT || 'true').toLowerCase() !== 'false' &&
-    Boolean(leadRecord.sendFounderReceipt) &&
-    isSafeFounderReceiptEmail(leadRecord.workEmail);
+  const shouldSendFounderReceipt = queueFounderReceipt(leadRecord, env);
+  if (!shouldSendFounderReceipt) {
+    console.log(JSON.stringify({ event: 'lead_receipt_skipped', channel: 'founder_receipt', leadId: leadRecord.leadId }));
+  }
   if (shouldSendFounderReceipt) {
     const receiptFrom = String(env?.LEAD_RECEIPT_FROM || 'UseAITools Editorial Desk <brief@mail.useaitools.me>').trim();
     const replyTo = String(env?.LEAD_RECEIPT_REPLY_TO || 'support@useaitools.me').trim();
@@ -557,7 +554,9 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
         }),
       })
         .then((res) => {
-          if (res && !res.ok) {
+          if (res?.ok) {
+            console.log(JSON.stringify({ event: 'lead_resend_accepted', channel: 'founder_receipt', leadId: leadRecord.leadId, status: res.status }));
+          } else if (res) {
             console.warn(JSON.stringify({ event: 'lead_resend_non_2xx', channel: 'founder_receipt', leadId: leadRecord.leadId, status: res.status }));
           }
           return res;
@@ -1348,11 +1347,12 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               receivedAt,
               sla: '24h',
               liveAudit,
-              receiptQueued: Boolean(sendFounderReceipt && env?.RESEND_API_KEY && isSafeFounderReceiptEmail(workEmail)),
+              receiptQueued: queueFounderReceipt(leadRecord, env),
               receiptMode,
               submittedDomainsCount24h: combinedDomains.length,
-              message:
-                'Booking request received. Our engineering desk will email your invoice or payment link within 24 hours.',
+              message: isSubmitFlow && isFreeTier
+                ? 'Submission received for standard editorial review. No payment required.'
+                : 'Inquiry received. We will confirm scope and billing separately within 24 hours.',
             },
             201,
             rlHeaders,

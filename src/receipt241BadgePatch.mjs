@@ -41,8 +41,6 @@ export function buildReceipt241BadgeAddOn(leadRecord) {
     '',
     `WEEKLY AI LAUNCH & GEO LEADERBOARD (${week}):`,
     `Track this week's Top 3 Sprint & rally your team: ${leaderboardUrl}`,
-    'Reply "49" to enter THIS week via 24-48h Fast-Track Review + llms.txt & JSON-LD starter pack.',
-    'Reply "199" for the 30-day Featured Launch Spotlight + #1 Category Top Slot + /llms-full.txt index.',
   ];
 
   const htmlBlock = `
@@ -60,7 +58,6 @@ export function buildReceipt241BadgeAddOn(leadRecord) {
   <div style="border-top:1px solid #bbf7d0;padding-top:10px;font-size:12.5px;color:#334155;line-height:1.5;">
     <strong>Weekly AI Launch &amp; GEO Leaderboard (${escapeXml(week)}):</strong>
     <a href="${escapeXml(leaderboardUrl)}" style="color:#047857;font-weight:700;">View live rankings &amp; sprint rules &rarr;</a><br />
-    Need to enter this week's sprint before Monday 00:00 UTC? Reply <strong>"49"</strong> (24-48h Fast-Track + llms.txt &amp; JSON-LD code) or <strong>"199"</strong> (30-day Featured Spotlight, fixed-term, cancel anytime).
   </div>
 </div>`.trim();
 

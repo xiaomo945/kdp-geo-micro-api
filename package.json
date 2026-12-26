@@ -10,7 +10,7 @@
     "url": "https://github.com/xiaomo945/kdp-geo-micro-api.git"
   },
   "scripts": {
-    "test": "node --test tests/test_api.mjs tests/badge.test.mjs",
+    "test": "node --test tests/test_api.mjs tests/badge.test.mjs tests/receipt-state.test.mjs",
     "start:apify": "node apify/main.mjs"
   },
   "optionalDependencies": {
