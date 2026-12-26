@@ -701,6 +701,56 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return renderTrackADocsHtml(url.origin, { tools: TRACK_A_MCP_TOOLS });
         }
 
+        if (request.method === 'GET' && url.pathname === '/robots.txt') {
+          const robotsTxt = [
+            'User-agent: *',
+            'Allow: /',
+            '',
+            'User-agent: GPTBot',
+            'Allow: /',
+            '',
+            'User-agent: OAI-SearchBot',
+            'Allow: /',
+            '',
+            'User-agent: PerplexityBot',
+            'Allow: /',
+            '',
+            'User-agent: ClaudeBot',
+            'Allow: /',
+            '',
+          ].join('\n');
+          return new Response(robotsTxt, {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600', ...CORS_HEADERS },
+          });
+        }
+
+        if (request.method === 'GET' && url.pathname === '/llms.txt') {
+          const llmsTxt = [
+            '# UseAITools.me B2B AI-GEO Audit & Verified Badge API',
+            '',
+            '> Free 100-point AI-search readiness API and Streamable-HTTP MCP server scoring /llms.txt, /llms-full.txt, JSON-LD @graph, SSR pricing, and robots.txt AI crawler allowances.',
+            '',
+            '## Core Endpoints',
+            `- [Interactive Docs](${url.origin}/docs): Quickstart curl and MCP configuration guides.`,
+            `- [MCP Discovery Card](${url.origin}/.well-known/mcp.json): Machine-readable Streamable-HTTP tool manifest.`,
+            `- [MCP Endpoint](${url.origin}/mcp): JSON-RPC 2.0 endpoint (5 free audits/day per IP, zero signup).`,
+            `- [Live GEO Quick Check](${url.origin}/v1/public/geo-quick-check?domain=useaitools.me): Instant domain JSON report.`,
+            `- [Verified SVG Badges](${url.origin}/v1/badge/embed?domain=useaitools.me): HTML, Markdown, and JSX badge snippets.`,
+            '',
+            '## Directory & Launch Plans (UseAITools.me)',
+            '- [Live Web GEO Auditor](https://useaitools.me/audit/): Audit any B2B SaaS or AI domain online.',
+            '- [Weekly AI Launch Leaderboard](https://useaitools.me/leaderboard/): Top verified AI tools ranked weekly.',
+            '- [Fast-Track 48h Review ($49)](https://useaitools.me/submit/?tier=fast49): Express review plus custom /llms.txt & JSON-LD pack.',
+            '- [Featured Launch Spotlight ($199 / 30d)](https://useaitools.me/submit/?tier=featured199): 30-day homepage spotlight and newsletter feature.',
+            '',
+          ].join('\n');
+          return new Response(llmsTxt, {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600', ...CORS_HEADERS },
+          });
+        }
+
         if (request.method === 'GET' && url.pathname === '/.well-known/mcp.json') {
           return jsonResponse({
             schemaVersion: '1.0',
