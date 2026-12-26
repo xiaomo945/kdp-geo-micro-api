@@ -486,6 +486,12 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   const notifyTo = String(env?.LEAD_NOTIFY_EMAIL || '').trim();
   const classification = classifyLeadNotification(leadRecord);
   const allowFreeAdminEmail = String(env?.SEND_FREE_ADMIN_EMAIL || 'false').trim().toLowerCase() === 'true';
+  if (classification.sendAdminAlert && (!resendKey || !notifyTo)) {
+    console.warn(JSON.stringify({
+      event: 'lead_admin_alert_skipped', channel: 'admin_alert', leadId: leadRecord.leadId,
+      reason: !resendKey ? 'missing_transport' : 'missing_destination',
+    }));
+  }
   if (resendKey && notifyTo && (classification.sendAdminAlert || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
     const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
