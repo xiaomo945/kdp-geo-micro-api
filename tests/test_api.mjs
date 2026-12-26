@@ -1275,3 +1275,102 @@ test('v1.5.6 GET /api/badge/verify & /v1/badge/verify enforce dofollow, /pricing
   );
   assert.equal(r21.status, 429);
 });
+
+test('POST /v1/leads separates /advertise/ custom inquiries via validated offerCode/Selected prefix from free /submit/ custom', async () => {
+  const sentEmails = [];
+  const kvStore = new Map();
+  const mockKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvStore.set(k, String(v)); },
+  };
+  const mockFetch = async (url, init) => {
+    if (String(url) === 'https://api.resend.com/emails') {
+      sentEmails.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ id: 'em_test' }), { status: 200 });
+    }
+    return new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const w = createHandler({ fetchImpl: mockFetch });
+  const env = {
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'ops@useaitools.me',
+    RATE_LIMIT_KV: mockKv,
+  };
+
+  // 1. /advertise/ custom + validated offerCode=rate_3 ($399/mo Takeover) => triggers AD INQUIRY admin alert (NOT PAID LEAD, no founder receipt)
+  const r1 = await w.fetch(
+    new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.21' },
+      body: JSON.stringify({
+        workEmail: 'buyer@acme.io',
+        domain: 'acme.io',
+        packageTier: 'custom',
+        offerCode: 'rate_3',
+        sourcePage: '/advertise/',
+        note: '[Selected: Tier 4 Monthly ($399/mo)] Looking for Q1 slot.',
+      }),
+    }),
+    env,
+  );
+  assert.equal(r1.status, 201);
+  const advAlerts1 = sentEmails.filter((e) => e.subject && e.subject.includes('[NEW AD INQUIRY custom]'));
+  assert.equal(advAlerts1.length, 1);
+  assert.ok(advAlerts1[0].text.includes('Tier 4 Monthly ($399/mo)'));
+  assert.ok(advAlerts1[0].text.includes('NEVER auto-invoice'));
+
+  // 2. /advertise/ custom + exact bracketed [Selected: ...] prefix (legacy client without offerCode) => still fires AD INQUIRY
+  const r2 = await w.fetch(
+    new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.22' },
+      body: JSON.stringify({
+        workEmail: 'sponsor@beta.io',
+        domain: 'beta.io',
+        packageTier: 'custom',
+        sourcePage: '/advertise/',
+        note: '[Selected: Tier 4 Annual ($3,990/yr)] Annual lock.',
+      }),
+    }),
+    env,
+  );
+  assert.equal(r2.status, 201);
+  assert.equal(sentEmails.filter((e) => e.subject && e.subject.includes('[NEW AD INQUIRY custom]')).length, 2);
+
+  // 3. Free /submit/ custom (even with forged [Selected: ...] note!) => NEVER fires admin paid/ad-inquiry alert
+  const beforeFree = sentEmails.filter((e) => e.to && e.to.includes('ops@useaitools.me')).length;
+  const r3 = await w.fetch(
+    new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.23' },
+      body: JSON.stringify({
+        workEmail: 'indie@gamma.io',
+        domain: 'gamma.io',
+        packageTier: 'custom',
+        sourcePage: '/submit/',
+        note: '[Selected: Tier 4 Annual ($3,990/yr)] Free queue submission.',
+      }),
+    }),
+    env,
+  );
+  assert.equal(r3.status, 201);
+  const afterFree = sentEmails.filter((e) => e.to && e.to.includes('ops@useaitools.me')).length;
+  assert.equal(afterFree, beforeFree, 'Free /submit/ custom must NOT trigger admin paid/ad alert');
+
+  // 4. Invalid offerCode rejected with HTTP 400
+  const r4 = await w.fetch(
+    new Request('https://api.useaitools.me/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.24' },
+      body: JSON.stringify({
+        workEmail: 'bad@delta.io',
+        domain: 'delta.io',
+        packageTier: 'custom',
+        offerCode: 'bogus_code_999',
+        sourcePage: '/advertise/',
+      }),
+    }),
+    env,
+  );
+  assert.equal(r4.status, 400);
+});

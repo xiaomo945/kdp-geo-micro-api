@@ -147,7 +147,72 @@ const PAID_ALERT_TIERS = new Set([
   'growth_499_qtr',
   'premier_1999_qtr',
 ]);
+const ADVERTISE_OFFER_CATALOG = new Map([
+  ['geo_sprint_1500', '$1,500 - 7-Day GEO Sprint'],
+  ['rate_0', 'Tier 1 Monthly ($49/mo)'],
+  ['rate_1', 'Tier 2 Monthly ($99/mo)'],
+  ['rate_2', 'Tier 3 Monthly ($199/mo)'],
+  ['rate_3', 'Tier 4 Monthly ($399/mo)'],
+  ['rate_4', 'Tier 1 Quarterly ($129/qtr)'],
+  ['rate_5', 'Tier 2 Quarterly ($269/qtr)'],
+  ['rate_6', 'Tier 3 Quarterly ($499/qtr)'],
+  ['rate_7', 'Tier 4 Quarterly ($999/qtr)'],
+  ['rate_8', 'Tier 1 Annual ($499/yr)'],
+  ['rate_9', 'Tier 2 Annual ($990/yr)'],
+  ['rate_10', 'Tier 3 Annual ($1,990/yr)'],
+  ['rate_11', 'Tier 4 Annual ($3,990/yr)'],
+  ['newsletter_199_issue', 'Newsletter Sponsor ($199/issue)'],
+  ['newsletter_699_4x', 'Newsletter 4-Issue ($699)'],
+  ['newsletter_1990_12x', 'Newsletter 12-Issue ($1,990)'],
+]);
+const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
+  ...Array.from(ADVERTISE_OFFER_CATALOG.values()).map((lbl) => `[Selected: ${lbl}]`),
+  '[Newsletter Sponsor $199/issue]',
+  '[Newsletter 4-Issue Flight $699]',
+  '[Newsletter 12-Issue Flight $1,990]',
+]);
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
+
+function classifyLeadNotification(leadRecord) {
+  const tier = String(leadRecord?.packageTier || '').trim();
+  const sourcePage = String(leadRecord?.sourcePage || '').trim().toLowerCase();
+  const offerCode = String(leadRecord?.offerCode || '').trim();
+  const note = String(leadRecord?.note || '').trim();
+
+  if (PAID_ALERT_TIERS.has(tier)) {
+    return {
+      kind: 'paid_tier',
+      sendAdminAlert: true,
+      subjectTag: 'PAID LEAD',
+      matchedOffer: offerCode && ADVERTISE_OFFER_CATALOG.has(offerCode) ? ADVERTISE_OFFER_CATALOG.get(offerCode) : null,
+    };
+  }
+
+  // Strictly scoped to /advertise/ + validated offerCode or bracketed catalog prefix.
+  // Never globally remap free /submit/ packageTier=custom as paid intent.
+  if (sourcePage.startsWith('/advertise')) {
+    if (offerCode && ADVERTISE_OFFER_CATALOG.has(offerCode)) {
+      return {
+        kind: 'advertise_inquiry',
+        sendAdminAlert: true,
+        subjectTag: 'AD INQUIRY',
+        matchedOffer: ADVERTISE_OFFER_CATALOG.get(offerCode),
+      };
+    }
+    for (const prefix of ADVERTISE_VALID_NOTE_PREFIXES) {
+      if (note.startsWith(prefix)) {
+        return {
+          kind: 'advertise_inquiry',
+          sendAdminAlert: true,
+          subjectTag: 'AD INQUIRY',
+          matchedOffer: prefix,
+        };
+      }
+    }
+  }
+
+  return { kind: 'free_submit', sendAdminAlert: false, subjectTag: 'LEAD', matchedOffer: null };
+}
 
 const BLOCKED_RECEIPT_LOCAL_RX = /^(no-?reply|mailer-daemon|postmaster|bounce|donotreply|admin@localhost)$/i;
 const BLOCKED_RECEIPT_DOMAINS = new Set([
@@ -417,21 +482,27 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   }
   const resendKey = String(env?.RESEND_API_KEY || '').trim();
   const notifyTo = String(env?.LEAD_NOTIFY_EMAIL || '').trim();
-  const isPaidLead = PAID_ALERT_TIERS.has(leadRecord.packageTier);
+  const classification = classifyLeadNotification(leadRecord);
   const allowFreeAdminEmail = String(env?.SEND_FREE_ADMIN_EMAIL || 'false').trim().toLowerCase() === 'true';
-  if (resendKey && notifyTo && (isPaidLead || allowFreeAdminEmail)) {
+  if (resendKey && notifyTo && (classification.sendAdminAlert || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
-    const subject = `[NEW ${isPaidLead ? 'PAID ' : ''}LEAD ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
+    const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
     const text = [
       `Lead ID: ${leadRecord.leadId}`,
+      `Classification: ${classification.kind}`,
       `Received: ${leadRecord.receivedAt}`,
       `Email: ${leadRecord.workEmail}`,
       `Domain: ${leadRecord.domain}`,
-      `Package Tier: ${leadRecord.packageTier}`,
+      `Package Tier (routing bucket only): ${leadRecord.packageTier}`,
+      ...(classification.matchedOffer ? [`Validated Offer: ${classification.matchedOffer}`] : []),
+      ...(leadRecord.offerCode ? [`Offer Code: ${leadRecord.offerCode}`] : []),
       `Billing Pref: ${leadRecord.billingPref}`,
       `Source Page: ${leadRecord.sourcePage}`,
       `Country: ${leadRecord.country || 'unknown'}`,
       `Note: ${leadRecord.note || '(none)'}`,
+      ...(classification.kind === 'advertise_inquiry'
+        ? ['WARNING: Inquiry only. Reconcile sourcePage + full note against rate card before invoicing; NEVER auto-invoice from packageTier alone.']
+        : []),
     ].join('\n');
     tasks.push(
       fetchImpl('https://api.resend.com/emails', {
@@ -1062,6 +1133,17 @@ export function createHandler({ fetchImpl = fetch } = {}) {
 
           const note = body.note !== undefined ? String(body.note).trim().slice(0, 1000) : '';
           const sourcePage = body.sourcePage !== undefined ? String(body.sourcePage).trim().slice(0, 200) : '/advertise/';
+          let offerCode = null;
+          if (body.offerCode !== undefined && body.offerCode !== null && String(body.offerCode).trim() !== '') {
+            const rawOfferCode = String(body.offerCode).trim();
+            if (!ADVERTISE_OFFER_CATALOG.has(rawOfferCode)) {
+              return jsonResponse(
+                { ok: false, error: 'Unsupported offerCode.' },
+                400,
+              );
+            }
+            offerCode = rawOfferCode;
+          }
 
           let auditSummary = null;
           if (body.auditSummary && typeof body.auditSummary === 'object' && !Array.isArray(body.auditSummary)) {
@@ -1161,6 +1243,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             workEmail,
             domain,
             packageTier,
+            offerCode,
             billingPref,
             note,
             sourcePage,
