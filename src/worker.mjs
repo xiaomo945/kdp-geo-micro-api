@@ -18,13 +18,20 @@ import {
 } from './kdpMath.mjs';
 import { OPENAPI_YAML } from './openapiSpec.mjs';
 
-const SERVICE_VERSION = '1.5.4';
+const SERVICE_VERSION = '1.5.5';
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const TRACK_A_MCP_TOOLS = Object.freeze([
   {
     name: 'geo-ai-readiness-audit',
     description:
       'Audit any public B2B domain against the 100-point enterprise AI-GEO rubric (/llms.txt, /llms-full.txt, JSON-LD @graph + SoftwareApplication, SSR Pricing + Offer, and robots.txt AI crawler allowances).',
+    annotations: {
+      title: 'B2B AI-GEO 100-Point Domain Audit',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['domain'],
@@ -37,6 +44,13 @@ const TRACK_A_MCP_TOOLS = Object.freeze([
     name: 'weekly-ai-tools-leaderboard',
     description:
       'Fetch the current weekly UseAITools.me B2B AI tools GEO leaderboard rankings and organic scores.',
+    annotations: {
+      title: 'Weekly B2B AI Tools GEO Leaderboard',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -48,6 +62,13 @@ const TRACK_A_MCP_TOOLS = Object.freeze([
     name: 'geo-badge-embed-snippets',
     description:
       'Generate zero-JS HTML, Markdown, and JSX embed snippets for a live verified UseAITools.me AI-GEO SVG badge.',
+    annotations: {
+      title: 'Verified AI-GEO SVG Badge Snippet Generator',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['domain'],
@@ -60,6 +81,27 @@ const TRACK_A_MCP_TOOLS = Object.freeze([
     },
   },
 ]);
+
+function emitTrackAMcpPaywallEvent(env, ctx, fetchImpl, action, status = 429) {
+  if (!ctx || typeof ctx.waitUntil !== 'function') return;
+  const safeAction = String(action || 'mcp_tool').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'mcp_tool';
+  const init = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'hippo-mcp-telemetry/1.0' },
+    body: JSON.stringify({
+      e: 'cta',
+      p: '/mcp/kdp-geo-micro-api',
+      c: `paywall_${status}:${safeAction}`,
+      t: 'lead',
+      u: 'mcp',
+      d: 'd',
+    }),
+  };
+  const send = env?.REVOPS_WORKER && typeof env.REVOPS_WORKER.fetch === 'function'
+    ? () => env.REVOPS_WORKER.fetch('https://revops-internal/api/ev', init)
+    : () => fetchImpl('https://useaitools.me/api/ev', init);
+  ctx.waitUntil(Promise.resolve().then(send).catch(() => {}));
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -783,6 +825,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               'X-RateLimit-Reset': rl.resetAt,
             };
             if (!rl.allowed) {
+              emitTrackAMcpPaywallEvent(env, ctx, fetchImpl, toolName, 429);
               return jsonResponse(
                 {
                   jsonrpc: '2.0',
