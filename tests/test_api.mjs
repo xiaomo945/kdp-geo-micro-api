@@ -428,13 +428,13 @@ test('POST & GET /v1/public/geo-quick-check runs 5 real GEO checks with Soft-404
       status: 200,
       headers: { 'Content-Type': 'text/html' },
       body: `<!doctype html><html><head>
-        <script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"Acme"},{"@type":"SoftwareApplication","name":"Acme AI"}]}</script>
+        <script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"Acme"},{"@type":"SoftwareApplication","name":"Acme AI","offers":{"@type":"Offer","price":"49","priceCurrency":"USD"}}]}</script>
       </head><body><h1>Acme AI</h1></body></html>`,
     },
     'https://acme.ai/robots.txt': {
       status: 200,
       headers: { 'Content-Type': 'text/plain' },
-      body: 'User-agent: *\nAllow: /\nUser-agent: GPTBot\nAllow: /',
+      body: 'User-agent: *\nAllow: /\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: PerplexityBot\nAllow: /',
     },
     'https://acme.ai/llms.txt': {
       status: 200,
@@ -529,4 +529,408 @@ test('POST & GET /v1/public/geo-quick-check runs 5 real GEO checks with Soft-404
     env,
   );
   assert.equal(rSsrf.status, 400);
+});
+
+test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to KV, rate-limit, and support authenticated admin export', async () => {
+  const kvStore = new Map();
+  const mockKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvStore.set(k, String(v)); },
+  };
+  const env = {
+    ALLOW_UNAUTHENTICATED_DEMO: 'false',
+    PUBLIC_LEAD_HOURLY_LIMIT: '2',
+    LEAD_ADMIN_TOKEN: 'admin-export-secret-999',
+    RATE_LIMIT_KV: mockKv,
+  };
+  const worker = createHandler();
+
+  // 1. Valid booking on /v1/public/geo-sprint-lead returns 201 + leadId
+  const res1 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.55' },
+      body: JSON.stringify({
+        workEmail: 'CTO@Acme.AI',
+        domain: 'https://acme.ai/pricing',
+        packageTier: 'geo_sprint_1500',
+        billingPref: 'corporate_card_link',
+        note: 'Target launch before Jan 15',
+        sourcePage: '/advertise/',
+        auditSummary: { score: 40, grade: 'D', passedCount: 2, failedCount: 3, gaps: ['Missing llms.txt'] },
+      }),
+    }),
+    env,
+  );
+  assert.equal(res1.status, 201);
+  assert.equal(res1.headers.get('Access-Control-Allow-Origin'), '*');
+  const b1 = await res1.json();
+  assert.equal(b1.ok, true);
+  assert.match(b1.leadId, /^GEO-\d{8}-[A-F0-9]{6}$/);
+  assert.equal(b1.sla, '24h');
+
+  // 2. Alias /v1/public/geo-lead succeeds and consumes 2nd hourly slot
+  const res2 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.55' },
+      body: JSON.stringify({
+        workEmail: 'growth@beta.io',
+        domain: 'beta.io',
+        packageTier: 'featured_199',
+        billingPref: 'corporate_bank_invoice',
+      }),
+    }),
+    env,
+  );
+  assert.equal(res2.status, 201);
+  assert.equal(res2.headers.get('X-RateLimit-Remaining'), '0');
+
+  // 3. 3rd request from same IP hits 429 RATE_LIMIT_EXCEEDED
+  const res3 = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.55' },
+      body: JSON.stringify({ workEmail: 'spam@beta.io', domain: 'beta.io' }),
+    }),
+    env,
+  );
+  assert.equal(res3.status, 429);
+
+  // 4. Invalid email returns 400
+  const resBad = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.77' },
+      body: JSON.stringify({ workEmail: 'not-an-email', domain: 'acme.ai' }),
+    }),
+    env,
+  );
+  assert.equal(resBad.status, 400);
+
+  // 5. Admin export is fail-closed without token, succeeds with Bearer token
+  const resUnauth = await worker.fetch(new Request('https://api.example.com/v1/admin/geo-sprint-leads'), env);
+  assert.equal(resUnauth.status, 401);
+
+  const resList = await worker.fetch(
+    new Request('https://api.example.com/v1/admin/geo-sprint-leads', {
+      headers: { Authorization: 'Bearer admin-export-secret-999' },
+    }),
+    env,
+  );
+  assert.equal(resList.status, 200);
+  const listData = await resList.json();
+  assert.equal(listData.count, 2);
+  assert.equal(listData.leads[1].leadId, b1.leadId);
+  assert.equal(listData.leads[1].domain, 'acme.ai');
+  assert.equal(listData.leads[1].workEmail, 'cto@acme.ai');
+
+  // 6. Admin single lead fetch returns full auditSummary
+  const resItem = await worker.fetch(
+    new Request(`https://api.example.com/v1/admin/geo-sprint-leads?leadId=${b1.leadId}`, {
+      headers: { Authorization: 'Bearer admin-export-secret-999' },
+    }),
+    env,
+  );
+  assert.equal(resItem.status, 200);
+  const itemData = await resItem.json();
+  assert.equal(itemData.lead.auditSummary.score, 40);
+  assert.equal(itemData.lead.note, 'Target launch before Jan 15');
+
+  // 7. Paid OTO upgrade ($49/$199) matching prior workEmail or OrigRef bypasses standard hourly 429
+  const otoRes = await worker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.55' },
+      body: JSON.stringify({
+        workEmail: 'CTO@Acme.AI',
+        domain: 'acme.ai',
+        packageTier: 'featured_199',
+        note: `1-Click OTO upgrade OrigRef: ${b1.leadId}`,
+        sourcePage: '/submit/',
+      }),
+    }),
+    env,
+  );
+  assert.equal(otoRes.status, 201);
+
+  // 8. Instant lead alert hook + 5s founder Resend receipt + liveAudit + Track A RevOps ingest
+  const alertCalls = [];
+  const alertWorker = createHandler({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      alertCalls.push({ url: u, method: init?.method, headers: init?.headers, body: init?.body });
+      if (u === 'https://newai.io/') {
+        return new Response('', { status: 308, headers: { Location: 'https://www.newai.io/' } });
+      }
+      if (u === 'https://www.newai.io/') {
+        return new Response('<html><head><title>NewAI</title></head><body><h1>NewAI Platform</h1></body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (u === 'https://newai.io/llms.txt' || u === 'https://newai.io/llms-full.txt' || u === 'https://newai.io/robots.txt') {
+        return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+      }
+      return new Response('{"id":"ok"}', { status: 200 });
+    },
+  });
+  const alertRes = await alertWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.88' },
+      body: JSON.stringify({
+        workEmail: 'buyer@newai.io',
+        domain: 'newai.io',
+        packageTier: 'custom',
+        sourcePage: '/submit/',
+      }),
+    }),
+    {
+      ...env,
+      LEAD_NOTIFY_WEBHOOK_URL: 'https://hooks.example.com/leads',
+      RESEND_API_KEY: 're_test_key',
+      LEAD_NOTIFY_EMAIL: 'desk@useaitools.me',
+      REVOPS_ADMIN_TOKEN: 'revops-test-secret-abc',
+    },
+  );
+  assert.equal(alertRes.status, 201);
+  const alertJson = await alertRes.json();
+  assert.equal(alertJson.receiptQueued, true);
+  assert.equal(alertJson.liveAudit.audited, true);
+  assert.equal(alertJson.liveAudit.llmsTxtStatus, 404);
+  assert.equal(alertJson.liveAudit.llmsTxtOk, false);
+  assert.equal(alertJson.liveAudit.hasJsonLd, false);
+  assert.equal(alertJson.liveAudit.hasSsrPricing, false);
+  assert.equal(alertJson.liveAudit.score, 0);
+  assert.equal(alertJson.liveAudit.grade, 'F');
+
+  assert.ok(alertCalls.some((c) => c.url === 'https://hooks.example.com/leads'));
+  const resendCalls = alertCalls.filter((c) => c.url === 'https://api.resend.com/emails');
+  assert.equal(resendCalls.length, 2, 'Should send internal admin alert + founder receipt email');
+  const founderCall = resendCalls.find((c) => JSON.parse(c.body).to.includes('buyer@newai.io'));
+  assert.ok(founderCall, 'Founder transactional receipt must be sent via Resend');
+  const founderEmail = JSON.parse(founderCall.body);
+  assert.ok(founderEmail.from.includes('brief@mail.useaitools.me'));
+  assert.equal(founderEmail.reply_to, 'support@useaitools.me');
+  assert.ok(founderEmail.text.includes('HTTP 404'));
+  assert.ok(founderEmail.text.includes('Reply "49"') && founderEmail.text.includes('Reply "199"'));
+  assert.ok(founderEmail.text.includes('PayPal'));
+  assert.equal(
+    new RegExp(['creem\\.io', ['tryouraitools', 'com'].join('\\.'), 'perm' + 'anent', 'life' + 'time', 'for' + 'ever', '\\u2014'].join('|'), 'i').test(founderEmail.text),
+    false,
+  );
+
+  const revopsCall = alertCalls.find((c) => c.url === 'https://useaitools.me/api/revops/ingest');
+  assert.ok(revopsCall);
+  assert.equal(revopsCall.headers.Authorization, 'Bearer revops-test-secret-abc');
+  const revopsBody = JSON.parse(revopsCall.body);
+  assert.deepEqual(revopsBody, {
+    e: 'lead',
+    p: '/submit/',
+    c: 'f:custom',
+    t: 'lead',
+    u: 'direct',
+    d: 'd',
+    order_ref: alertJson.leadId,
+  });
+
+  // 9. Duplicate submission for same (email, domain) within 24h does NOT double-send founder receipt,
+  // and SSRF-blocked/test emails (example.com / 127.0.0.1) never send receipt or fetch private IPs
+  const beforeResendCount = alertCalls.filter((c) => c.url === 'https://api.resend.com/emails').length;
+  const dupRes = await alertWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.89' },
+      body: JSON.stringify({ workEmail: 'buyer@newai.io', domain: 'newai.io', packageTier: 'custom', sourcePage: '/submit/' }),
+    }),
+    { ...env, RESEND_API_KEY: 're_test_key' },
+  );
+  assert.equal(dupRes.status, 201);
+  assert.equal((await dupRes.json()).receiptQueued, false);
+  assert.equal(alertCalls.filter((c) => c.url === 'https://api.resend.com/emails').length, beforeResendCount);
+
+  const ssrfRes = await alertWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.90' },
+      body: JSON.stringify({ workEmail: 'noreply@example.com', domain: '127.0.0.1', packageTier: 'custom', sourcePage: '/submit/' }),
+    }),
+    { ...env, RESEND_API_KEY: 're_test_key' },
+  );
+  assert.equal(ssrfRes.status, 201);
+  const ssrfJson = await ssrfRes.json();
+  assert.equal(ssrfJson.liveAudit.audited, false);
+  assert.equal(ssrfJson.receiptQueued, false);
+  assert.equal(alertCalls.some((c) => c.url.includes('127.0.0.1')), false);
+
+  // 10. Prefer REVOPS_WORKER Service Binding over same-zone HTTPS and log non-2xx/errors without leaking secrets or PII
+  const serviceCalls = [];
+  const externalRevopsCalls = [];
+  const bindingWorker = createHandler({
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/revops/ingest')) externalRevopsCalls.push(String(url));
+      return new Response('<html><head><title>Svc</title></head><body>ok</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    },
+  });
+  const sbRes = await bindingWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.91' },
+      body: JSON.stringify({
+        workEmail: 'ceo@svctest.ai',
+        domain: 'svctest.ai',
+        packageTier: 'fast_track_49',
+        sourcePage: '/submit/',
+      }),
+    }),
+    {
+      ...env,
+      REVOPS_ADMIN_TOKEN: 'revops-secret-never-log',
+      REVOPS_WORKER: {
+        fetch: async (url, init) => {
+          serviceCalls.push({ url: String(url), headers: init?.headers, body: init?.body });
+          return new Response('{"ok":true}', { status: 200 });
+        },
+      },
+    },
+  );
+  assert.equal(sbRes.status, 201);
+  const sbJson = await sbRes.json();
+  assert.equal(externalRevopsCalls.length, 0, 'Must use REVOPS_WORKER Service Binding instead of same-zone HTTPS');
+  assert.equal(serviceCalls.length, 1);
+  assert.equal(serviceCalls[0].url, 'https://revops-internal/api/revops/ingest');
+  assert.equal(serviceCalls[0].headers.Authorization, 'Bearer revops-secret-never-log');
+  assert.deepEqual(JSON.parse(serviceCalls[0].body), {
+    e: 'lead',
+    p: '/submit/',
+    c: 'f:fast_track_49',
+    t: 'lead',
+    u: 'direct',
+    d: 'd',
+    order_ref: sbJson.leadId,
+  });
+
+  // Verify non-2xx and thrown fetch errors log safely without token/PII and never break 201 response
+  const errLogs = [];
+  const origConsoleError = console.error;
+  console.error = (...args) => errLogs.push(args.map(String).join(' '));
+  try {
+    const non2xxRes = await bindingWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.92' },
+        body: JSON.stringify({ workEmail: 'ops@fail2xx.ai', domain: 'fail2xx.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      {
+        ...env,
+        REVOPS_ADMIN_TOKEN: 'revops-secret-never-log',
+        REVOPS_WORKER: { fetch: async () => new Response('bad gateway', { status: 502 }) },
+      },
+    );
+    assert.equal(non2xxRes.status, 201);
+
+    const throwRes = await bindingWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.93' },
+        body: JSON.stringify({ workEmail: 'ops@throwerr.ai', domain: 'throwerr.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      {
+        ...env,
+        REVOPS_ADMIN_TOKEN: 'revops-secret-never-log',
+        REVOPS_WORKER: {
+          fetch: async () => {
+            throw new Error('binding_network_timeout');
+          },
+        },
+      },
+    );
+    assert.equal(throwRes.status, 201);
+  } finally {
+    console.error = origConsoleError;
+  }
+  assert.equal(errLogs.length, 2);
+  assert.ok(errLogs[0].includes('revops_lead_ingest_non_2xx') && errLogs[0].includes('"status":502'));
+  assert.ok(errLogs[1].includes('revops_lead_ingest_error') && errLogs[1].includes('binding_network_timeout'));
+  const joinedLogs = errLogs.join('\n');
+  assert.equal(joinedLogs.includes('revops-secret-never-log'), false);
+  assert.equal(joinedLogs.includes('fail2xx.ai'), false);
+  assert.equal(joinedLogs.includes('ops@'), false);
+
+  // 11. Strict Enterprise GEO calibration: typical new site lands honestly in Grade C/D (45-72), full Mintlify-tier benchmark lands >=90 (Grade A)
+  const calibrationRoutes = {
+    'https://typical.ai/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: '<html><head><script type="application/ld+json">{"@type":"Organization","name":"Typical AI"}</script></head><body><h1>Typical AI</h1><p>Pro $29/mo</p></body></html>',
+    },
+    'https://typical.ai/llms.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: '# Typical AI\n- [Home](https://typical.ai/)\n- [Docs](https://typical.ai/docs)\n- [Pricing](https://typical.ai/pricing)\n',
+    },
+    'https://typical.ai/robots.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'User-agent: *\nAllow: /',
+    },
+    'https://benchmark.ai/': {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+      body: '<html><head><script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"Benchmark"},{"@type":"SoftwareApplication","name":"Benchmark AI","offers":{"@type":"Offer","price":"49","priceCurrency":"USD"}}]}</script></head><body><h1>Benchmark</h1><p>Starter $49/mo</p></body></html>',
+    },
+    'https://benchmark.ai/llms.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: '# Benchmark AI\n- [Home](https://benchmark.ai/)\n- [Docs](https://benchmark.ai/docs)\n- [Pricing](https://benchmark.ai/pricing)\n',
+    },
+    'https://benchmark.ai/llms-full.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: '# Benchmark AI Full Context\nComplete enterprise product dossier.',
+    },
+    'https://benchmark.ai/robots.txt': {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'User-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: PerplexityBot\nAllow: /',
+    },
+  };
+  const calWorker = createHandler({
+    fetchImpl: async (url) => {
+      const hit = calibrationRoutes[String(url)];
+      return hit ? new Response(hit.body, { status: hit.status, headers: hit.headers }) : new Response('Not Found', { status: 404 });
+    },
+  });
+  const typRes = await calWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.94' },
+      body: JSON.stringify({ workEmail: 'founder@typical.ai', domain: 'typical.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+    }),
+    env,
+  );
+  assert.equal(typRes.status, 201);
+  const typAudit = (await typRes.json()).liveAudit;
+  assert.equal(typAudit.score, 48, 'Typical site missing llms-full, @graph, SoftwareApp, Offer, and explicit AI bots must score 48 (Grade D)');
+  assert.equal(typAudit.grade, 'D');
+  assert.equal(typAudit.llmsFullTxtOk, false);
+  assert.ok(typAudit.gaps.length >= 4);
+
+  const benchRes = await calWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.95' },
+      body: JSON.stringify({ workEmail: 'founder@benchmark.ai', domain: 'benchmark.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+    }),
+    env,
+  );
+  assert.equal(benchRes.status, 201);
+  const benchAudit = (await benchRes.json()).liveAudit;
+  assert.equal(benchAudit.score, 100);
+  assert.equal(benchAudit.grade, 'A');
+  assert.equal(benchAudit.gaps.length, 0);
 });

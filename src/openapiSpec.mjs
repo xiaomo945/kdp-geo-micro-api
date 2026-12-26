@@ -7,7 +7,7 @@ info:
     name: MIT
     url: https://github.com/xiaomo945/kdp-geo-micro-api/blob/main/LICENSE
 servers:
-  - url: https://kdp-geo-micro-api.f76560453.workers.dev
+  - url: https://api.useaitools.me
     description: Cloudflare Workers Edge Endpoint
 components:
   securitySchemes:

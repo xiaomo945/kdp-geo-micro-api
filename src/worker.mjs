@@ -4,7 +4,13 @@ import {
   auditSiteGeo,
   extractStructuredSignals,
   runPublicGeoQuickCheck,
+  runSubmitLiveAudit,
+  safeFetch,
+  validatePublicTargetUrl,
 } from './geoAuditor.mjs';
+import { createBadgeFlywheelHandler } from './badgeWorkerRoutes.mjs';
+import { escapeXml } from './badgeRenderer.mjs';
+import { buildReceipt241BadgeAddOn } from './receipt241BadgePatch.mjs';
 import {
   auditPdfBleedAndGutter,
   computeCoverWrapSpec,
@@ -20,6 +26,385 @@ const CORS_HEADERS = {
 };
 
 const fallbackDailyRateMap = new Map();
+const fallbackLeadStore = new Map();
+
+const ALLOWED_PACKAGE_TIERS = new Set([
+  'geo_sprint_1500',
+  'fast_track_49',
+  'featured_199',
+  'growth_499_qtr',
+  'premier_1999_qtr',
+  'custom',
+]);
+const ALLOWED_BILLING_PREFS = new Set(['corporate_card_link', 'corporate_bank_invoice']);
+
+const PAID_OTO_TIERS = new Set(['fast_track_49', 'featured_199']);
+const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
+
+const BLOCKED_RECEIPT_LOCAL_RX = /^(no-?reply|mailer-daemon|postmaster|bounce|donotreply|admin@localhost)$/i;
+const BLOCKED_RECEIPT_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'localhost',
+  'invalid',
+  'mailinator.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+]);
+
+function isSafeFounderReceiptEmail(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0 || at >= clean.length - 3) return false;
+  const local = clean.slice(0, at);
+  const dom = clean.slice(at + 1);
+  if (BLOCKED_RECEIPT_LOCAL_RX.test(local)) return false;
+  if (BLOCKED_RECEIPT_DOMAINS.has(dom) || dom.endsWith('.invalid') || dom.endsWith('.local') || dom.endsWith('.example')) {
+    return false;
+  }
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+function buildFounderReceiptEmail(leadRecord) {
+  const audit = leadRecord.liveAudit || null;
+  const llmsLine = audit
+    ? audit.llmsTxtOk
+      ? `PASS (HTTP ${audit.llmsTxtStatus})`
+      : audit.llmsTxtSoft404
+        ? `FAIL (HTTP ${audit.llmsTxtStatus} Soft-404 HTML instead of Markdown)`
+        : audit.llmsTxtStatus > 0
+          ? `FAIL (HTTP ${audit.llmsTxtStatus})`
+          : 'UNREACHABLE (timeout >3.5s)'
+    : 'Not scanned';
+  const llmsFullLine = audit
+    ? audit.llmsFullTxtOk
+      ? `PASS (HTTP ${audit.llmsFullTxtStatus})`
+      : audit.llmsFullTxtSoft404
+        ? `FAIL (HTTP ${audit.llmsFullTxtStatus} Soft-404 HTML instead of Markdown)`
+        : 'FAIL (Missing /llms-full.txt deep AI context)'
+    : 'Not scanned';
+  const ldLine = audit
+    ? audit.hasJsonLd && audit.hasJsonLdGraph && audit.hasSoftwareAppSchema
+      ? 'PASS (JSON-LD @graph + SoftwareApplication verified)'
+      : audit.hasJsonLd
+        ? 'WARN (Incomplete JSON-LD: missing @graph or SoftwareApplication binding)'
+        : 'FAIL (Missing Schema.org JSON-LD @graph + SoftwareApplication)'
+    : 'Not scanned';
+  const pricingLine = audit
+    ? audit.hasSsrPricing && audit.hasOfferSchema
+      ? 'PASS (SSR pricing + Offer schema verified)'
+      : audit.hasSsrPricing
+        ? 'WARN (SSR pricing found, missing Offer schema)'
+        : 'FAIL (No explicit SSR pricing or Offer schema detected in raw HTML)'
+    : 'Not scanned';
+  const robotsLine = audit
+    ? audit.robotsBlockedCrawlers && audit.robotsBlockedCrawlers.length > 0
+      ? `FAIL (Blocks ${audit.robotsBlockedCrawlers.join(', ')})`
+      : audit.robotsExplicitAiAllow
+        ? 'PASS (Explicit AI crawler allowances verified)'
+        : 'WARN (Missing explicit Allow rules for GPTBot/OAI-SearchBot/PerplexityBot)'
+    : 'Not scanned';
+
+  const gapLines =
+    audit && Array.isArray(audit.gaps) && audit.gaps.length > 0
+      ? audit.gaps.map((g, i) => `  ${i + 1}. ${g}`).join('\n')
+      : '  None detected on initial 3.5s edge scan.';
+
+  const badgeAddOn = buildReceipt241BadgeAddOn(leadRecord);
+
+  const subject = `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
+  const text = [
+    `Hi ${leadRecord.domain} team,`,
+    '',
+    `Your submission on UseAITools.me is confirmed and logged in our editorial queue (Ref: ${leadRecord.leadId}).`,
+    '',
+    `Live 3.5s AI Search & Citation Check for https://${leadRecord.domain}:`,
+    `- /llms.txt: ${llmsLine}`,
+    `- /llms-full.txt: ${llmsFullLine}`,
+    `- Schema.org JSON-LD: ${ldLine}`,
+    `- SSR Pricing & Offer: ${pricingLine}`,
+    `- robots.txt AI Crawlers: ${robotsLine}`,
+    audit ? `- Enterprise GEO Score: ${audit.score}/100 (Grade ${audit.grade})` : '',
+    '',
+    'Detected gaps:',
+    gapLines,
+    '',
+    'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
+    '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a PayPal invoice).',
+    '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, PayPal invoice sent on reply).',
+    '',
+    badgeAddOn.textBlock,
+    '',
+    'No action needed if you prefer to remain in the standard free editorial queue.',
+    '',
+    'Best regards,',
+    'UseAITools.me Editorial Desk',
+    'https://useaitools.me/submit/',
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+
+  const htmlGapItems =
+    audit && Array.isArray(audit.gaps) && audit.gaps.length > 0
+      ? audit.gaps.map((g) => `<li style="margin:4px 0;">${escapeXml(g)}</li>`).join('')
+      : '<li>None detected on initial 3.5s edge scan.</li>';
+
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:20px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;color:#0f172a;line-height:1.55;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+    <p style="margin:0 0 12px;">Hi <strong>${escapeXml(leadRecord.domain)}</strong> team,</p>
+    <p style="margin:0 0 14px;">Your submission on <strong>UseAITools.me</strong> is confirmed and logged in our editorial queue (Ref: <code>${escapeXml(leadRecord.leadId)}</code>).</p>
+    <div style="padding:14px 16px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;margin-bottom:14px;font-size:13.5px;">
+      <div style="font-weight:700;margin-bottom:6px;">Live 3.5s AI Search &amp; Citation Check for https://${escapeXml(leadRecord.domain)}</div>
+      <div>&bull; <strong>/llms.txt:</strong> ${escapeXml(llmsLine)}</div>
+      <div>&bull; <strong>/llms-full.txt:</strong> ${escapeXml(llmsFullLine)}</div>
+      <div>&bull; <strong>Schema.org JSON-LD:</strong> ${escapeXml(ldLine)}</div>
+      <div>&bull; <strong>SSR Pricing &amp; Offer:</strong> ${escapeXml(pricingLine)}</div>
+      <div>&bull; <strong>robots.txt AI Crawlers:</strong> ${escapeXml(robotsLine)}</div>
+      ${audit ? `<div>&bull; <strong>Enterprise GEO Score:</strong> ${escapeXml(audit.score)}/100 (Grade ${escapeXml(audit.grade)})</div>` : ''}
+    </div>
+    <div style="font-size:13.5px;margin-bottom:14px;">
+      <strong>Detected gaps:</strong>
+      <ul style="margin:6px 0 0;padding-left:20px;">${htmlGapItems}</ul>
+    </div>
+    <div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
+      <strong>Skip the 14-30 business day free queue and fix these gaps today:</strong>
+      <ul style="margin:6px 0 0;padding-left:20px;">
+        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (PayPal invoice sent immediately on reply).</li>
+        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, PayPal invoice sent on reply).</li>
+      </ul>
+    </div>
+    ${badgeAddOn.htmlBlock}
+    <p style="margin:16px 0 0;font-size:13px;color:#475569;">No action needed if you prefer to remain in the standard free editorial queue.<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
+  </div>
+</body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+async function isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env) {
+  if (!PAID_OTO_TIERS.has(packageTier)) return false;
+  if (ORIG_REF_RX.test(String(note || ''))) return true;
+  const emailHash = await sha256ShortHex(String(workEmail || '').trim().toLowerCase());
+  const seen = await kvGetJson(env, `geolead:email:${emailHash}`);
+  if (seen) return true;
+  const latest = (await kvGetJson(env, 'geolead:index:latest')) || [];
+  return latest.some((x) => x && String(x.workEmail || '').toLowerCase() === workEmail);
+}
+
+async function checkAndIncrementLeadRateLimit(request, env, { now = new Date(), otoUpgrade = false } = {}) {
+  const baseLimit = Math.max(1, Number.parseInt(env?.PUBLIC_LEAD_HOURLY_LIMIT || '15', 10) || 15);
+  const limit = otoUpgrade ? Math.max(10, baseLimit) : baseLimit;
+  const ip =
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'anonymous';
+  const ipHash = await sha256ShortHex(ip);
+  const hourBucket = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}T${String(now.getUTCHours()).padStart(2, '0')}`;
+  const resetAt = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours() + 1, 0, 0),
+  ).toISOString();
+  const key = `${otoUpgrade ? 'geoleadoto' : 'geoleadrl'}:${ipHash}:${hourBucket}`;
+
+  let current = 0;
+  if (env?.RATE_LIMIT_KV) {
+    current = Number.parseInt((await env.RATE_LIMIT_KV.get(key)) || '0', 10) || 0;
+  } else {
+    current = fallbackDailyRateMap.get(key) || 0;
+  }
+
+  if (current >= limit) {
+    return { allowed: false, limit, remaining: 0, used: current, resetAt, ipHash, otoExempt: otoUpgrade };
+  }
+
+  const next = current + 1;
+  if (env?.RATE_LIMIT_KV) {
+    await env.RATE_LIMIT_KV.put(key, String(next), { expirationTtl: 3 * 60 * 60 });
+  } else {
+    fallbackDailyRateMap.set(key, next);
+  }
+  return { allowed: true, limit, remaining: Math.max(0, limit - next), used: next, resetAt, ipHash, otoExempt: otoUpgrade };
+}
+
+function normalizeLeadDomain(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#]/)[0]
+    .replace(/:\d+$/, '');
+  if (!cleaned || cleaned.length < 3 || cleaned.length > 253 || !cleaned.includes('.') || /\s/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+async function kvGetJson(env, key) {
+  if (env?.RATE_LIMIT_KV) {
+    const raw = await env.RATE_LIMIT_KV.get(key);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return fallbackLeadStore.has(key) ? JSON.parse(fallbackLeadStore.get(key)) : null;
+}
+
+async function kvPutJson(env, key, value, expirationTtl) {
+  const serialized = JSON.stringify(value);
+  if (env?.RATE_LIMIT_KV) {
+    const opts = expirationTtl ? { expirationTtl } : undefined;
+    await env.RATE_LIMIT_KV.put(key, serialized, opts);
+  } else {
+    fallbackLeadStore.set(key, serialized);
+  }
+}
+
+async function notifyLeadChannels(leadRecord, env, fetchImpl) {
+  const tasks = [];
+  const webhookUrl = String(env?.LEAD_NOTIFY_WEBHOOK_URL || '').trim();
+  if (webhookUrl && /^https:\/\//i.test(webhookUrl)) {
+    tasks.push(
+      fetchImpl(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'geo_sprint_lead_captured', lead: leadRecord }),
+      }).catch(() => null),
+    );
+  }
+  const resendKey = String(env?.RESEND_API_KEY || '').trim();
+  const notifyTo = String(env?.LEAD_NOTIFY_EMAIL || '').trim();
+  if (resendKey && notifyTo) {
+    const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
+    const subject = `[NEW LEAD ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
+    const text = [
+      `Lead ID: ${leadRecord.leadId}`,
+      `Received: ${leadRecord.receivedAt}`,
+      `Email: ${leadRecord.workEmail}`,
+      `Domain: ${leadRecord.domain}`,
+      `Package Tier: ${leadRecord.packageTier}`,
+      `Billing Pref: ${leadRecord.billingPref}`,
+      `Source Page: ${leadRecord.sourcePage}`,
+      `Country: ${leadRecord.country || 'unknown'}`,
+      `Note: ${leadRecord.note || '(none)'}`,
+    ].join('\n');
+    tasks.push(
+      fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resendKey}`,
+        },
+        body: JSON.stringify({ from: notifyFrom, to: [notifyTo], subject, text }),
+      }).catch(() => null),
+    );
+  }
+  const shouldSendFounderReceipt =
+    resendKey &&
+    String(env?.ENABLE_FOUNDER_RECEIPT || 'true').toLowerCase() !== 'false' &&
+    Boolean(leadRecord.sendFounderReceipt) &&
+    isSafeFounderReceiptEmail(leadRecord.workEmail);
+  if (shouldSendFounderReceipt) {
+    const receiptFrom = String(env?.LEAD_RECEIPT_FROM || 'UseAITools Editorial Desk <brief@mail.useaitools.me>').trim();
+    const replyTo = String(env?.LEAD_RECEIPT_REPLY_TO || 'support@useaitools.me').trim();
+    const { subject, text, html } = buildFounderReceiptEmail(leadRecord);
+    tasks.push(
+      fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resendKey}`,
+        },
+        body: JSON.stringify({
+          from: receiptFrom,
+          to: [leadRecord.workEmail],
+          reply_to: replyTo,
+          subject,
+          text,
+          html,
+        }),
+      }).catch(() => null),
+    );
+  }
+  const revopsToken = String(env?.REVOPS_ADMIN_TOKEN || '').trim();
+  const revopsUrl = String(env?.REVOPS_INGEST_URL || 'https://useaitools.me/api/revops/ingest').trim();
+  const safePath = String(leadRecord.sourcePage || '/submit/').trim();
+  const hasRevopsService = Boolean(env?.REVOPS_WORKER && typeof env.REVOPS_WORKER.fetch === 'function');
+  if (
+    revopsToken &&
+    safePath.startsWith('/') &&
+    !safePath.startsWith('//') &&
+    (hasRevopsService || /^https:\/\//i.test(revopsUrl))
+  ) {
+    const revopsInit = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${revopsToken}`,
+      },
+      body: JSON.stringify({
+        e: 'lead',
+        p: safePath.slice(0, 120),
+        c: `f:${String(leadRecord.packageTier || 'custom').slice(0, 44)}`,
+        t: 'lead',
+        u: 'direct',
+        d: 'd',
+        order_ref: leadRecord.leadId,
+      }),
+    };
+    const transport = hasRevopsService ? 'service_binding' : 'https_fallback';
+    const dispatchRevops = hasRevopsService
+      ? () => env.REVOPS_WORKER.fetch('https://revops-internal/api/revops/ingest', revopsInit)
+      : () => fetchImpl(revopsUrl, revopsInit);
+    tasks.push(
+      Promise.resolve()
+        .then(dispatchRevops)
+        .then((res) => {
+          if (!res || !res.ok) {
+            console.error(
+              JSON.stringify({
+                message: 'revops_lead_ingest_non_2xx',
+                transport,
+                status: res ? res.status : 0,
+                order_ref: leadRecord.leadId,
+                tier: String(leadRecord.packageTier || 'custom').slice(0, 44),
+              }),
+            );
+          }
+          return res;
+        })
+        .catch((err) => {
+          console.error(
+            JSON.stringify({
+              message: 'revops_lead_ingest_error',
+              transport,
+              error: err instanceof Error ? err.message.slice(0, 160) : 'fetch_failed',
+              order_ref: leadRecord.leadId,
+              tier: String(leadRecord.packageTier || 'custom').slice(0, 44),
+            }),
+          );
+          return null;
+        }),
+    );
+  }
+  if (tasks.length > 0) await Promise.allSettled(tasks);
+}
+
+async function isAdminAuthorized(request, env) {
+  const adminToken = String(env?.LEAD_ADMIN_TOKEN || '').trim();
+  const authHeader = request.headers.get('Authorization') || '';
+  if (adminToken && authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (await verifySecretTimingSafe(token, adminToken)) return true;
+  }
+  return isAuthorized(request, env);
+}
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload, null, 2), {
@@ -115,6 +500,15 @@ async function readJsonBody(request) {
 }
 
 export function createHandler({ fetchImpl = fetch } = {}) {
+  const handleBadgeAndFlywheel = createBadgeFlywheelHandler({
+    fetchImpl,
+    runPublicGeoQuickCheck,
+    safeFetch,
+    validatePublicTargetUrl,
+    isAdminAuthorized,
+    readJsonBody,
+  });
+
   return {
     async fetch(request, env = {}, ctx = undefined) {
       const url = new URL(request.url);
@@ -129,12 +523,24 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return jsonResponse({
             ok: true,
             service: 'kdp-geo-micro-api',
-            version: '1.2.0',
+            version: '1.5.1',
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
               'POST /v1/public/geo-quick-check',
               'GET /v1/public/geo-quick-check?domain=example.com',
+              'POST /v1/public/geo-sprint-lead',
+              'POST /v1/public/geo-lead',
+              'GET /v1/admin/geo-sprint-leads',
+              'GET /v1/badge/geo/:domain.svg',
+              'GET /v1/badge/tool/:slug.svg',
+              'GET /v1/badge/rank/:week/:slug.svg',
+              'GET /v1/badge/embed',
+              'POST /v1/badge/verify-backlink',
+              'GET /v1/leaderboard/weekly',
+              'POST /v1/leaderboard/vote',
+              'POST /v1/admin/leaderboard/upsert',
+              'POST /v1/claim/verify-badge',
               'POST /v1/kdp/cover-wrap-spec',
               'POST /v1/kdp/bleed-gutter-audit',
               'POST /v1/kdp/royalty-estimate',
@@ -150,6 +556,9 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             },
           });
         }
+
+        const badgeRes = await handleBadgeAndFlywheel(request, env, ctx);
+        if (badgeRes) return badgeRes;
 
         if (request.method === 'GET' && url.pathname === '/openapi.yaml') {
           return new Response(OPENAPI_YAML, {
@@ -208,6 +617,197 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             200,
             rlHeaders,
           );
+        }
+
+        if (url.pathname === '/v1/public/geo-sprint-lead' || url.pathname === '/v1/public/geo-lead') {
+          if (request.method !== 'POST') {
+            return jsonResponse({ ok: false, error: 'Method Not Allowed. Use POST with application/json.' }, 405);
+          }
+
+          const body = await readJsonBody(request);
+          const workEmail = String(body.workEmail || body.email || '').trim().toLowerCase();
+          if (!workEmail || workEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(workEmail)) {
+            return jsonResponse({ ok: false, error: 'Invalid workEmail. Provide a valid business email address.' }, 400);
+          }
+
+          const domain = normalizeLeadDomain(body.domain || body.url || '');
+          if (!domain) {
+            return jsonResponse({ ok: false, error: 'Invalid domain. Provide a valid domain name (e.g. acme.ai).' }, 400);
+          }
+
+          const packageTier = body.packageTier ? String(body.packageTier).trim() : 'geo_sprint_1500';
+          if (!ALLOWED_PACKAGE_TIERS.has(packageTier)) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `Unsupported packageTier. Allowed values: ${Array.from(ALLOWED_PACKAGE_TIERS).join(', ')}.`,
+              },
+              400,
+            );
+          }
+
+          const billingPref = body.billingPref ? String(body.billingPref).trim() : 'corporate_card_link';
+          if (!ALLOWED_BILLING_PREFS.has(billingPref)) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `Unsupported billingPref. Allowed values: ${Array.from(ALLOWED_BILLING_PREFS).join(', ')}.`,
+              },
+              400,
+            );
+          }
+
+          const note = body.note !== undefined ? String(body.note).trim().slice(0, 1000) : '';
+          const sourcePage = body.sourcePage !== undefined ? String(body.sourcePage).trim().slice(0, 200) : '/advertise/';
+
+          let auditSummary = null;
+          if (body.auditSummary && typeof body.auditSummary === 'object' && !Array.isArray(body.auditSummary)) {
+            const rawAudit = JSON.stringify(body.auditSummary);
+            if (rawAudit.length > 16384) {
+              return jsonResponse({ ok: false, error: 'auditSummary exceeds 16KB limit.' }, 400);
+            }
+            auditSummary = body.auditSummary;
+          }
+
+          const otoUpgrade = await isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env);
+          const rl = await checkAndIncrementLeadRateLimit(request, env, { otoUpgrade });
+          const rlHeaders = {
+            'X-RateLimit-Limit': String(rl.limit),
+            'X-RateLimit-Remaining': String(rl.remaining),
+            'X-RateLimit-Reset': rl.resetAt,
+          };
+          if (!rl.allowed) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: 'RATE_LIMIT_EXCEEDED',
+                message: `Hourly booking submission limit (${rl.limit}/hour) reached. Please try again after ${rl.resetAt}.`,
+                rateLimit: { limit: rl.limit, remaining: 0, resetAt: rl.resetAt },
+              },
+              429,
+              rlHeaders,
+            );
+          }
+
+          const isSubmitFlow = sourcePage.toLowerCase().startsWith('/submit');
+          let liveAudit = null;
+          if (isSubmitFlow && !otoUpgrade) {
+            liveAudit = await runSubmitLiveAudit(domain, { fetchImpl, timeoutMs: 3500 });
+          }
+
+          const now = new Date();
+          const dateCompact = `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(now.getUTCDate()).padStart(2, '0')}`;
+          const dateDash = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+          const suffix = (await sha256ShortHex(`${workEmail}:${domain}:${now.toISOString()}:${Math.random()}`))
+            .slice(0, 6)
+            .toUpperCase();
+          const leadId = `GEO-${dateCompact}-${suffix}`;
+          const receivedAt = now.toISOString();
+
+          const emailHash = await sha256ShortHex(workEmail);
+          const receiptDedupeKey = `geolead:receipt:${emailHash}:${domain}`;
+          const alreadySentReceipt = isSubmitFlow && !otoUpgrade ? Boolean(await kvGetJson(env, receiptDedupeKey)) : true;
+          const sendFounderReceipt = isSubmitFlow && !otoUpgrade && !alreadySentReceipt;
+
+          const leadRecord = {
+            leadId,
+            receivedAt,
+            workEmail,
+            domain,
+            packageTier,
+            billingPref,
+            note,
+            sourcePage,
+            auditSummary,
+            liveAudit,
+            sendFounderReceipt,
+            ipHash: rl.ipHash,
+            country: request.headers.get('cf-ipcountry') || null,
+          };
+
+          const leadTtl = 180 * 24 * 60 * 60;
+          await kvPutJson(env, `geolead:item:${leadId}`, leadRecord, leadTtl);
+          await kvPutJson(env, `geolead:email:${emailHash}`, { leadId, receivedAt }, 24 * 60 * 60);
+          if (sendFounderReceipt) {
+            await kvPutJson(env, receiptDedupeKey, { leadId, sentAt: receivedAt }, 24 * 60 * 60);
+          }
+
+          const summaryEntry = {
+            leadId,
+            receivedAt,
+            workEmail,
+            domain,
+            packageTier,
+            billingPref,
+            sourcePage,
+            score: typeof auditSummary?.score === 'number' ? auditSummary.score : null,
+            grade: typeof auditSummary?.grade === 'string' ? auditSummary.grade : null,
+            failedCount: typeof auditSummary?.failedCount === 'number' ? auditSummary.failedCount : null,
+          };
+
+          const latest = (await kvGetJson(env, 'geolead:index:latest')) || [];
+          const nextLatest = [summaryEntry, ...latest.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
+          await kvPutJson(env, 'geolead:index:latest', nextLatest, leadTtl);
+
+          const dayKey = `geolead:index:${dateDash}`;
+          const dayList = (await kvGetJson(env, dayKey)) || [];
+          const nextDayList = [summaryEntry, ...dayList.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
+          await kvPutJson(env, dayKey, nextDayList, leadTtl);
+
+          console.log(
+            JSON.stringify({
+              message: 'geo_sprint_lead_captured',
+              leadId,
+              domain,
+              packageTier,
+              billingPref,
+              sourcePage,
+            }),
+          );
+
+          const notifyPromise = notifyLeadChannels(leadRecord, env, fetchImpl);
+          if (ctx && typeof ctx.waitUntil === 'function') {
+            ctx.waitUntil(notifyPromise);
+          } else {
+            await notifyPromise;
+          }
+
+          return jsonResponse(
+            {
+              ok: true,
+              leadId,
+              receivedAt,
+              sla: '24h',
+              liveAudit,
+              receiptQueued: Boolean(sendFounderReceipt && env?.RESEND_API_KEY && isSafeFounderReceiptEmail(workEmail)),
+              message:
+                'Booking request received. Our engineering desk will email your invoice or payment link within 24 hours.',
+            },
+            201,
+            rlHeaders,
+          );
+        }
+
+        if (url.pathname === '/v1/admin/geo-sprint-leads') {
+          if (request.method !== 'GET') {
+            return jsonResponse({ ok: false, error: 'Method Not Allowed. Use GET.' }, 405);
+          }
+          const allowed = await isAdminAuthorized(request, env);
+          if (!allowed) {
+            return jsonResponse({ ok: false, error: 'Unauthorized: valid admin token or proxy secret required.' }, 401);
+          }
+          const leadId = url.searchParams.get('leadId');
+          if (leadId) {
+            const item = await kvGetJson(env, `geolead:item:${leadId.trim()}`);
+            if (!item) return jsonResponse({ ok: false, error: 'Lead not found.' }, 404);
+            return jsonResponse({ ok: true, lead: item });
+          }
+          const dateParam = url.searchParams.get('date');
+          const indexKey = dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+            ? `geolead:index:${dateParam}`
+            : 'geolead:index:latest';
+          const leads = (await kvGetJson(env, indexKey)) || [];
+          return jsonResponse({ ok: true, indexKey, count: leads.length, leads });
         }
 
         if (url.pathname.startsWith('/v1/')) {

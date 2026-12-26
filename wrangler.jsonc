@@ -4,6 +4,9 @@
   "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "routes": [
+    { "pattern": "api.useaitools.me", "custom_domain": true }
+  ],
   "observability": {
     "enabled": true,
     "logs": {
@@ -22,9 +25,16 @@
       "preview_id": "1d6303d60ee94d3dac546e07069f2adb"
     }
   ],
+  "services": [
+    {
+      "binding": "REVOPS_WORKER",
+      "service": "revops-me-worker"
+    }
+  ],
   "vars": {
     "ALLOW_UNAUTHENTICATED_DEMO": "false",
     "MAX_FETCH_BYTES": "524288",
-    "PUBLIC_GEO_DAILY_LIMIT": "10"
+    "PUBLIC_GEO_DAILY_LIMIT": "10",
+    "PUBLIC_LEAD_HOURLY_LIMIT": "15"
   }
 }

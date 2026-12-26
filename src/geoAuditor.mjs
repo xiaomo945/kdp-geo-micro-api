@@ -179,7 +179,7 @@ export function parseLlmsTxt(rawText, byteSize, url, ok) {
   };
 }
 
-function isBotDisallowed(robotsText, targetAgent) {
+function parseRobotsRulesByAgent(robotsText) {
   const lines = String(robotsText || '').split(/\r?\n/);
   const rulesByAgent = new Map();
   let activeAgents = [];
@@ -207,15 +207,30 @@ function isBotDisallowed(robotsText, targetAgent) {
       }
     }
   }
+  return rulesByAgent;
+}
 
-  const specific = rulesByAgent.get(targetAgent.toLowerCase());
-  const applicable = specific && specific.length > 0 ? specific : rulesByAgent.get('*') || [];
+function isRuleListRootBlocked(rules) {
   let rootBlocked = false;
-  for (const rule of applicable) {
+  for (const rule of rules || []) {
     if (rule.key === 'disallow' && rule.path === '/') rootBlocked = true;
     if (rule.key === 'allow' && rule.path === '/') rootBlocked = false;
   }
   return rootBlocked;
+}
+
+function isBotDisallowed(robotsText, targetAgent) {
+  const rulesByAgent = parseRobotsRulesByAgent(robotsText);
+  const specific = rulesByAgent.get(targetAgent.toLowerCase());
+  const applicable = specific && specific.length > 0 ? specific : rulesByAgent.get('*') || [];
+  return isRuleListRootBlocked(applicable);
+}
+
+function isBotExplicitlyAllowed(robotsText, targetAgent) {
+  const rulesByAgent = parseRobotsRulesByAgent(robotsText);
+  const specific = rulesByAgent.get(targetAgent.toLowerCase());
+  if (!specific || specific.length === 0) return false;
+  return !isRuleListRootBlocked(specific);
 }
 
 export function parseRobotsTxt(robotsText, present) {
@@ -223,15 +238,28 @@ export function parseRobotsTxt(robotsText, present) {
     return {
       present: false,
       allowsGPTBot: true,
+      allowsOaiSearchBot: true,
       allowsClaudeBot: true,
       allowsPerplexityBot: true,
+      explicitAllowedCrawlers: [],
     };
   }
+  const trackedBots = [
+    ['GPTBot', 'gptbot'],
+    ['OAI-SearchBot', 'oai-searchbot'],
+    ['PerplexityBot', 'perplexitybot'],
+    ['ClaudeBot', 'claudebot'],
+  ];
+  const explicitAllowedCrawlers = trackedBots
+    .filter(([, key]) => isBotExplicitlyAllowed(robotsText, key))
+    .map(([label]) => label);
   return {
     present: true,
     allowsGPTBot: !isBotDisallowed(robotsText, 'gptbot'),
+    allowsOaiSearchBot: !isBotDisallowed(robotsText, 'oai-searchbot'),
     allowsClaudeBot: !isBotDisallowed(robotsText, 'claudebot'),
     allowsPerplexityBot: !isBotDisallowed(robotsText, 'perplexitybot'),
+    explicitAllowedCrawlers,
   };
 }
 
@@ -551,32 +579,56 @@ function isSoft404PlainText(fetchRes) {
   return false;
 }
 
+function collectJsonLdTypes(node, types, state, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 5) return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectJsonLdTypes(item, types, state, depth + 1);
+    return;
+  }
+  if (node['@type']) {
+    const rawTypes = Array.isArray(node['@type']) ? node['@type'] : [node['@type']];
+    for (const t of rawTypes) {
+      const label = String(t);
+      types.push(label);
+      const low = label.toLowerCase();
+      if (low === 'softwareapplication' || low === 'webapplication' || low === 'mobileapplication') {
+        state.hasSoftwareApp = true;
+      }
+      if (low === 'offer' || low === 'aggregateoffer' || low === 'pricespecification' || low === 'unitpricespecification') {
+        state.hasOffer = true;
+      }
+    }
+  }
+  if (node.offers && typeof node.offers === 'object') {
+    collectJsonLdTypes(node.offers, types, state, depth + 1);
+  }
+  if (Array.isArray(node['@graph'])) {
+    collectJsonLdTypes(node['@graph'], types, state, depth + 1);
+  }
+}
+
 function inspectJsonLdBlocks(html) {
   const body = String(html || '');
   const types = [];
   let hasGraph = false;
+  const state = { hasSoftwareApp: false, hasOffer: false };
   for (const match of body.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
       const parsed = JSON.parse(match[1]);
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed['@graph'])) {
         hasGraph = true;
       }
-      const items = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.['@graph'])
-          ? parsed['@graph']
-          : [parsed];
-      for (const item of items) {
-        if (item && item['@type']) {
-          if (Array.isArray(item['@type'])) types.push(...item['@type'].map(String));
-          else types.push(String(item['@type']));
-        }
-      }
+      collectJsonLdTypes(parsed, types, state, 0);
     } catch {
       // Ignore malformed third-party JSON-LD cleanly.
     }
   }
-  return { hasGraph, types: [...new Set(types)] };
+  return {
+    hasGraph,
+    hasSoftwareApp: state.hasSoftwareApp,
+    hasOffer: state.hasOffer,
+    types: [...new Set(types)],
+  };
 }
 
 function inspectPricingSsr(html, httpStatus) {
@@ -647,43 +699,60 @@ export async function runPublicGeoQuickCheck(
     safeFetch(pricingUrl, { timeoutMs, maxBytes, fetchImpl }).catch(() => null),
   ]);
 
-  // 1. robots.txt AI crawler allowances
+  // 1. robots.txt AI crawler allowances (10 pts max; requires explicit GPTBot/OAI-SearchBot/PerplexityBot/ClaudeBot directives)
   const robotsPresent = Boolean(robotsFetch && robotsFetch.response?.ok && !isSoft404PlainText(robotsFetch));
   const robotsParsed = parseRobotsTxt(robotsFetch?.text || '', robotsPresent);
   const blockedCrawlers = [];
   if (!robotsParsed.allowsGPTBot) blockedCrawlers.push('GPTBot');
+  if (!robotsParsed.allowsOaiSearchBot) blockedCrawlers.push('OAI-SearchBot');
   if (!robotsParsed.allowsClaudeBot) blockedCrawlers.push('ClaudeBot');
   if (!robotsParsed.allowsPerplexityBot) blockedCrawlers.push('PerplexityBot');
+  const explicitAiCount = robotsParsed.explicitAllowedCrawlers.length;
 
-  const robotsScore = blockedCrawlers.length === 0 ? 20 : blockedCrawlers.length === 1 ? 10 : 0;
+  const robotsScore =
+    blockedCrawlers.length > 0
+      ? 0
+      : !robotsPresent
+        ? 0
+        : explicitAiCount >= 2
+          ? 10
+          : explicitAiCount === 1
+            ? 7
+            : 4;
   const robotsCheck = {
-    status: blockedCrawlers.length === 0 ? 'pass' : 'fail',
+    status: robotsScore === 10 ? 'pass' : robotsScore >= 4 ? 'warn' : 'fail',
     score: robotsScore,
-    maxScore: 20,
+    maxScore: 10,
     present: robotsPresent,
     allowsGPTBot: robotsParsed.allowsGPTBot,
+    allowsOaiSearchBot: robotsParsed.allowsOaiSearchBot,
     allowsClaudeBot: robotsParsed.allowsClaudeBot,
     allowsPerplexityBot: robotsParsed.allowsPerplexityBot,
+    explicitAllowedCrawlers: robotsParsed.explicitAllowedCrawlers,
     blockedCrawlers,
     url: robotsUrl,
     detail:
-      blockedCrawlers.length === 0
-        ? robotsPresent
-          ? 'robots.txt allows GPTBot, ClaudeBot, and PerplexityBot.'
-          : 'No blocking robots.txt found; AI crawlers allowed by default.'
-        : `robots.txt blocks AI crawlers: ${blockedCrawlers.join(', ')}.`,
+      blockedCrawlers.length > 0
+        ? `robots.txt blocks AI crawlers: ${blockedCrawlers.join(', ')}.`
+        : !robotsPresent
+          ? 'Missing robots.txt with explicit AI crawler allowances (GPTBot, OAI-SearchBot, PerplexityBot).'
+          : explicitAiCount >= 2
+            ? `robots.txt explicitly allows AI crawlers (${robotsParsed.explicitAllowedCrawlers.join(', ')}).`
+            : explicitAiCount === 1
+              ? `robots.txt only explicitly allows ${robotsParsed.explicitAllowedCrawlers[0]}; add explicit Allow rules for GPTBot, OAI-SearchBot, and PerplexityBot.`
+              : 'robots.txt lacks explicit Allow directives for GPTBot, OAI-SearchBot, and PerplexityBot.',
   };
 
-  // 2. /llms.txt check with Soft-404 detection
+  // 2. /llms.txt check with Soft-404 detection (30 pts max)
   const llmsSoft404 = isSoft404PlainText(llmsFetch);
   const llmsOk = Boolean(llmsFetch && llmsFetch.response?.ok && !llmsSoft404);
   const llmsParsed = parseLlmsTxt(llmsFetch?.text, llmsFetch?.byteSize || 0, llmsUrl, llmsOk);
   const llmsSizeKb = Math.round(((llmsParsed.byteSize || 0) / 1024) * 100) / 100;
-  const llmsScore = llmsParsed.present ? (llmsParsed.hasH1 && llmsParsed.linkCount >= 3 ? 20 : 12) : 0;
+  const llmsScore = llmsParsed.present ? (llmsParsed.hasH1 && llmsParsed.linkCount >= 3 ? 30 : 18) : 0;
   const llmsCheck = {
-    status: llmsParsed.present ? (llmsScore === 20 ? 'pass' : 'warn') : 'fail',
+    status: llmsParsed.present ? (llmsScore === 30 ? 'pass' : 'warn') : 'fail',
     score: llmsScore,
-    maxScore: 20,
+    maxScore: 30,
     present: llmsParsed.present,
     soft404: llmsSoft404,
     httpStatus: llmsFetch?.response?.status || 0,
@@ -692,13 +761,15 @@ export async function runPublicGeoQuickCheck(
     linkCount: llmsParsed.linkCount,
     url: llmsUrl,
     detail: llmsSoft404
-      ? 'Soft-404 detected: /llms.txt returned HTML instead of plain-text Markdown.'
+      ? 'Soft-404 detected: /llms.txt returned HTML instead of plain-text Markdown (-30 pts).'
       : llmsParsed.present
-        ? `/llms.txt live (${llmsSizeKb} KB, ${llmsParsed.linkCount} Markdown links).`
-        : 'Missing /llms.txt manifest for AI answer engines.',
+        ? llmsScore === 30
+          ? `/llms.txt live (${llmsSizeKb} KB, ${llmsParsed.linkCount} Markdown links).`
+          : `/llms.txt found (${llmsSizeKb} KB) but needs an H1 title and at least 3 canonical Markdown links.`
+        : 'Missing /llms.txt manifest for AI answer engines (-30 pts).',
   };
 
-  // 3. /llms-full.txt check with Soft-404 detection
+  // 3. /llms-full.txt check with Soft-404 detection (20 pts max)
   const llmsFullSoft404 = isSoft404PlainText(llmsFullFetch);
   const llmsFullPresent = Boolean(
     llmsFullFetch && llmsFullFetch.response?.ok && !llmsFullSoft404 && String(llmsFullFetch.text || '').trim().length > 0
@@ -715,38 +786,52 @@ export async function runPublicGeoQuickCheck(
     sizeKb: llmsFullSizeKb,
     url: llmsFullUrl,
     detail: llmsFullSoft404
-      ? 'Soft-404 detected: /llms-full.txt returned HTML instead of full Markdown context.'
+      ? 'Soft-404 detected: /llms-full.txt returned HTML instead of full Markdown context (-20 pts).'
       : llmsFullPresent
         ? `/llms-full.txt live (${llmsFullSizeKb} KB full AI ingestion context).`
-        : 'Missing /llms-full.txt deep ingestion dossier for LLM citations.',
+        : 'Missing /llms-full.txt deep ingestion dossier for LLM citations (-20 pts).',
   };
 
-  // 4. JSON-LD @graph structured data (Homepage + /pricing)
-  const homeLd = homeFetch && !homeFetch.error ? inspectJsonLdBlocks(homeFetch.text) : { hasGraph: false, types: [] };
-  const pricingLd = pricingFetch?.response?.ok ? inspectJsonLdBlocks(pricingFetch.text) : { hasGraph: false, types: [] };
+  // 4. JSON-LD @graph + SoftwareApplication entity binding (25 pts max)
+  const homeLd = homeFetch && !homeFetch.error ? inspectJsonLdBlocks(homeFetch.text) : { hasGraph: false, hasSoftwareApp: false, hasOffer: false, types: [] };
+  const pricingLd = pricingFetch?.response?.ok ? inspectJsonLdBlocks(pricingFetch.text) : { hasGraph: false, hasSoftwareApp: false, hasOffer: false, types: [] };
   const combinedTypes = [...new Set([...homeLd.types, ...pricingLd.types])];
   const hasGraph = homeLd.hasGraph || pricingLd.hasGraph;
+  const hasSoftwareApp = homeLd.hasSoftwareApp || pricingLd.hasSoftwareApp;
+  const hasOfferSchema = homeLd.hasOffer || pricingLd.hasOffer;
   const ldPresent = combinedTypes.length > 0;
-  const ldScore = ldPresent ? (hasGraph && combinedTypes.length >= 2 ? 20 : 12) : 0;
+  const ldScore =
+    hasGraph && hasSoftwareApp
+      ? 25
+      : hasGraph || hasSoftwareApp
+        ? 12
+        : ldPresent
+          ? 5
+          : 0;
   const jsonLdCheck = {
-    status: ldScore === 20 ? 'pass' : ldPresent ? 'warn' : 'fail',
+    status: ldScore === 25 ? 'pass' : ldPresent ? 'warn' : 'fail',
     score: ldScore,
-    maxScore: 20,
+    maxScore: 25,
     present: ldPresent,
     hasGraph,
+    hasSoftwareApp,
+    hasOfferSchema,
     types: combinedTypes,
     checkedPages: [
       ...(homeFetch && !homeFetch.error ? [homeUrl] : []),
       ...(pricingFetch?.response?.ok ? [pricingUrl] : []),
     ],
-    detail: ldScore === 20
-      ? `JSON-LD @graph verified (${combinedTypes.slice(0, 5).join(', ')}).`
-      : ldPresent
-        ? `Basic JSON-LD found (${combinedTypes.slice(0, 4).join(', ')}), but missing unified @graph entity linking.`
-        : 'No Schema.org JSON-LD detected on homepage or /pricing.',
+    detail:
+      ldScore === 25
+        ? `JSON-LD @graph + SoftwareApplication verified (${combinedTypes.slice(0, 5).join(', ')}).`
+        : hasGraph || hasSoftwareApp
+          ? `Partial JSON-LD found (${combinedTypes.slice(0, 4).join(', ')}), missing ${hasGraph ? 'SoftwareApplication entity' : 'unified @graph linking'}.`
+          : ldPresent
+            ? `Basic JSON-LD only (${combinedTypes.slice(0, 4).join(', ')}); missing SoftwareApplication + @graph entity binding (-20 pts).`
+            : 'No Schema.org JSON-LD @graph + SoftwareApplication detected on homepage or /pricing (-25 pts).',
   };
 
-  // 5. SSR Pricing Clarity (check /pricing first, fallback to homepage)
+  // 5. SSR Pricing Clarity + Offer Schema (15 pts max)
   const pricingOk = Boolean(pricingFetch?.response?.ok);
   const pricingEval = pricingOk
     ? inspectPricingSsr(pricingFetch.text, pricingFetch.response.status)
@@ -755,25 +840,36 @@ export async function runPublicGeoQuickCheck(
       : { detected: false, partial: false, hasExplicitPrice: false, hasCadence: false, hasContactSalesOnly: false, hasJsOnlyShellRisk: false, signals: [] };
   const pricingCheckedUrl = pricingOk ? pricingUrl : homeUrl;
   const pricingStatus = pricingOk ? pricingFetch.response.status : homeFetch?.response?.status || 0;
-  const pricingScore = pricingEval.detected ? 20 : pricingEval.partial ? 10 : 0;
+  const pricingScore =
+    pricingEval.detected && hasOfferSchema
+      ? 15
+      : pricingEval.detected
+        ? 9
+        : pricingEval.partial || hasOfferSchema
+          ? 5
+          : 0;
   const pricingCheck = {
-    status: pricingEval.detected ? 'pass' : pricingEval.partial ? 'warn' : 'fail',
+    status: pricingScore === 15 ? 'pass' : pricingScore >= 5 ? 'warn' : 'fail',
     score: pricingScore,
-    maxScore: 20,
+    maxScore: 15,
     detected: pricingEval.detected,
+    hasOfferSchema,
     hasExplicitPrice: pricingEval.hasExplicitPrice,
     hasJsOnlyShellRisk: pricingEval.hasJsOnlyShellRisk,
     hasContactSalesOnly: pricingEval.hasContactSalesOnly,
     checkedUrl: pricingCheckedUrl,
     httpStatus: pricingStatus,
     signals: pricingEval.signals,
-    detail: pricingEval.detected
-      ? `SSR pricing figures and billing cadence readable without JS on ${pricingCheckedUrl}.`
-      : pricingEval.hasJsOnlyShellRisk
-        ? 'Client-side JS shell detected: AI crawlers cannot read pricing tiers in raw HTML.'
-        : pricingEval.hasContactSalesOnly
-          ? 'Opaque "Contact Sales" pricing only; AI buyers skip vendors lacking transparent SSR tiers.'
-          : 'No explicit SSR pricing numbers detected on /pricing or homepage.',
+    detail:
+      pricingScore === 15
+        ? `SSR pricing figures and Offer schema verified without JS on ${pricingCheckedUrl}.`
+        : pricingEval.detected
+          ? `SSR pricing text readable on ${pricingCheckedUrl}, but missing Schema.org Offer/PriceSpecification markup.`
+          : pricingEval.hasJsOnlyShellRisk
+            ? 'Client-side JS shell detected: AI crawlers cannot read pricing tiers in raw HTML (-15 pts).'
+            : pricingEval.hasContactSalesOnly
+              ? 'Opaque "Contact Sales" pricing only; AI buyers skip vendors lacking transparent SSR tiers (-15 pts).'
+              : 'No explicit SSR pricing numbers or Offer schema detected on /pricing or homepage (-15 pts).',
   };
 
   const checks = {
@@ -785,7 +881,7 @@ export async function runPublicGeoQuickCheck(
   };
 
   const allChecks = Object.values(checks);
-  const score = allChecks.reduce((sum, c) => sum + c.score, 0);
+  const score = Math.max(0, Math.min(100, allChecks.reduce((sum, c) => sum + c.score, 0)));
   const passedCount = allChecks.filter((c) => c.status === 'pass').length;
   const failedCount = allChecks.filter((c) => c.status === 'fail').length;
   const grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 55 ? 'C' : score >= 35 ? 'D' : 'F';
@@ -804,5 +900,220 @@ export async function runPublicGeoQuickCheck(
     checks,
     gaps,
     nextStepUrl: 'https://useaitools.me/advertise/',
+  };
+}
+
+/**
+ * Ultra-fast (<=3.5s) SSRF-safe enterprise GEO live audit executed during /submit/ lead capture.
+ * Fetches homepage + /llms.txt + /llms-full.txt + /robots.txt in parallel within the same 3.5s budget
+ * and scores against the strict 100-point enterprise GEO rubric (30/20/25/15/10).
+ */
+export async function runSubmitLiveAudit(rawDomain, { fetchImpl = fetch, timeoutMs = 3500, maxBytes = 131072 } = {}) {
+  const startedAt = Date.now();
+  const clampedTimeout = Math.max(500, Math.min(3500, Number(timeoutMs) || 3500));
+  let origin;
+  let domain;
+  try {
+    const norm = normalizeDomainToOrigin(rawDomain);
+    origin = norm.origin;
+    domain = norm.domain;
+  } catch (err) {
+    return {
+      audited: false,
+      domain: String(rawDomain || '').trim().toLowerCase().slice(0, 120),
+      homepageStatus: 0,
+      llmsTxtStatus: 0,
+      llmsTxtSoft404: false,
+      llmsTxtOk: false,
+      llmsFullTxtStatus: 0,
+      llmsFullTxtSoft404: false,
+      llmsFullTxtOk: false,
+      hasJsonLd: false,
+      hasJsonLdGraph: false,
+      hasSoftwareAppSchema: false,
+      hasOfferSchema: false,
+      hasSsrPricing: false,
+      robotsExplicitAiAllow: false,
+      robotsBlockedCrawlers: [],
+      score: 0,
+      grade: 'F',
+      gaps: ['Domain could not be validated as a public HTTP/HTTPS host.'],
+      timedOut: false,
+      elapsedMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : 'Invalid target host',
+    };
+  }
+
+  const homeUrl = `${origin}/`;
+  const llmsUrl = `${origin}/llms.txt`;
+  const llmsFullUrl = `${origin}/llms-full.txt`;
+  const robotsUrl = `${origin}/robots.txt`;
+
+  async function trySafeGet(targetUrl) {
+    try {
+      return await safeFetch(targetUrl, { fetchImpl, timeoutMs: clampedTimeout, maxBytes });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAbort = err?.name === 'AbortError' || /abort|timeout/i.test(msg);
+      return { error: msg, timedOut: isAbort, response: null, text: '', byteSize: 0 };
+    }
+  }
+
+  const [homeFetch, llmsFetch, llmsFullFetch, robotsFetch] = await Promise.all([
+    trySafeGet(homeUrl),
+    trySafeGet(llmsUrl),
+    trySafeGet(llmsFullUrl),
+    trySafeGet(robotsUrl),
+  ]);
+
+  const timedOut = Boolean(homeFetch?.timedOut || llmsFetch?.timedOut || llmsFullFetch?.timedOut || robotsFetch?.timedOut);
+  const homepageStatus = homeFetch?.response?.status || 0;
+  const llmsTxtStatus = llmsFetch?.response?.status || 0;
+  const llmsTxtSoft404 = Boolean(llmsFetch && !llmsFetch.error && isSoft404PlainText(llmsFetch));
+  const llmsTxtOk = Boolean(
+    llmsFetch &&
+      !llmsFetch.error &&
+      llmsTxtStatus >= 200 &&
+      llmsTxtStatus < 300 &&
+      !llmsTxtSoft404 &&
+      String(llmsFetch.text || '').trim().length > 0,
+  );
+  const llmsParsed = parseLlmsTxt(llmsFetch?.text, llmsFetch?.byteSize || 0, llmsUrl, llmsTxtOk);
+
+  const llmsFullTxtStatus = llmsFullFetch?.response?.status || 0;
+  const llmsFullTxtSoft404 = Boolean(llmsFullFetch && !llmsFullFetch.error && isSoft404PlainText(llmsFullFetch));
+  const llmsFullTxtOk = Boolean(
+    llmsFullFetch &&
+      !llmsFullFetch.error &&
+      llmsFullTxtStatus >= 200 &&
+      llmsFullTxtStatus < 300 &&
+      !llmsFullTxtSoft404 &&
+      String(llmsFullFetch.text || '').trim().length > 0,
+  );
+
+  const homeLd =
+    homeFetch && !homeFetch.error
+      ? inspectJsonLdBlocks(homeFetch.text)
+      : { hasGraph: false, hasSoftwareApp: false, hasOffer: false, types: [] };
+  const hasJsonLd = homeLd.types.length > 0;
+  const hasJsonLdGraph = Boolean(homeLd.hasGraph);
+  const hasSoftwareAppSchema = Boolean(homeLd.hasSoftwareApp);
+  const hasOfferSchema = Boolean(homeLd.hasOffer);
+
+  const pricingEval =
+    homeFetch && !homeFetch.error
+      ? inspectPricingSsr(homeFetch.text, homepageStatus)
+      : { detected: false, partial: false };
+  const hasSsrPricing = Boolean(pricingEval.detected);
+
+  const robotsPresent = Boolean(robotsFetch && !robotsFetch.error && robotsFetch.response?.ok && !isSoft404PlainText(robotsFetch));
+  const robotsParsed = parseRobotsTxt(robotsFetch?.text || '', robotsPresent);
+  const robotsBlockedCrawlers = [];
+  if (!robotsParsed.allowsGPTBot) robotsBlockedCrawlers.push('GPTBot');
+  if (!robotsParsed.allowsOaiSearchBot) robotsBlockedCrawlers.push('OAI-SearchBot');
+  if (!robotsParsed.allowsClaudeBot) robotsBlockedCrawlers.push('ClaudeBot');
+  if (!robotsParsed.allowsPerplexityBot) robotsBlockedCrawlers.push('PerplexityBot');
+  const explicitAiCount = robotsParsed.explicitAllowedCrawlers.length;
+  const robotsExplicitAiAllow = robotsPresent && robotsBlockedCrawlers.length === 0 && explicitAiCount >= 2;
+
+  const gaps = [];
+  if (!llmsTxtOk) {
+    if (llmsTxtSoft404) {
+      gaps.push('/llms.txt returned HTML (Soft-404) instead of plain Markdown context (-30 pts)');
+    } else if (llmsTxtStatus > 0) {
+      gaps.push(`/llms.txt returned HTTP ${llmsTxtStatus}: AI answer engines cannot read your canonical product summary (-30 pts)`);
+    } else {
+      gaps.push('/llms.txt could not be fetched within 3.5s (-30 pts)');
+    }
+  } else if (!(llmsParsed.hasH1 && llmsParsed.linkCount >= 3)) {
+    gaps.push('/llms.txt is sparse: add an H1 heading and at least 3 canonical Markdown links');
+  }
+
+  if (!llmsFullTxtOk) {
+    if (llmsFullTxtSoft404) {
+      gaps.push('/llms-full.txt returned HTML (Soft-404) instead of full Markdown ingestion context (-20 pts)');
+    } else {
+      gaps.push('Missing /llms-full.txt deep context dossier for ChatGPT & Perplexity citations (-20 pts)');
+    }
+  }
+
+  if (!hasJsonLd) {
+    gaps.push('Missing Schema.org JSON-LD @graph + SoftwareApplication entity binding on homepage (-25 pts)');
+  } else if (!hasJsonLdGraph || !hasSoftwareAppSchema) {
+    const missingParts = [
+      !hasJsonLdGraph ? '@graph entity graph' : null,
+      !hasSoftwareAppSchema ? 'SoftwareApplication entity' : null,
+    ].filter(Boolean);
+    gaps.push(`Incomplete JSON-LD schema: missing ${missingParts.join(' and ')}`);
+  }
+
+  if (!hasSsrPricing && !hasOfferSchema) {
+    gaps.push('No explicit SSR pricing tiers or Offer schema detected in raw homepage HTML (-15 pts)');
+  } else if (!hasSsrPricing) {
+    gaps.push('Missing explicit SSR pricing numbers & billing cadence in raw homepage HTML');
+  } else if (!hasOfferSchema) {
+    gaps.push('SSR pricing found, but missing Schema.org Offer/PriceSpecification markup');
+  }
+
+  if (robotsBlockedCrawlers.length > 0) {
+    gaps.push(`robots.txt blocks AI crawlers: ${robotsBlockedCrawlers.join(', ')} (-10 pts)`);
+  } else if (!robotsPresent) {
+    gaps.push('Missing robots.txt with explicit Allow directives for GPTBot, OAI-SearchBot, and PerplexityBot (-10 pts)');
+  } else if (explicitAiCount < 2) {
+    gaps.push('robots.txt lacks explicit Allow rules for GPTBot, OAI-SearchBot, and PerplexityBot');
+  }
+
+  const llmsScore = llmsTxtOk ? (llmsParsed.hasH1 && llmsParsed.linkCount >= 3 ? 30 : 18) : 0;
+  const llmsFullScore = llmsFullTxtOk ? 20 : 0;
+  const jsonLdScore =
+    hasJsonLdGraph && hasSoftwareAppSchema
+      ? 25
+      : hasJsonLdGraph || hasSoftwareAppSchema
+        ? 12
+        : hasJsonLd
+          ? 5
+          : 0;
+  const pricingScore =
+    hasSsrPricing && hasOfferSchema
+      ? 15
+      : hasSsrPricing
+        ? 9
+        : pricingEval.partial || hasOfferSchema
+          ? 5
+          : 0;
+  const robotsScore =
+    robotsBlockedCrawlers.length > 0 || !robotsPresent
+      ? 0
+      : explicitAiCount >= 2
+        ? 10
+        : explicitAiCount === 1
+          ? 7
+          : 4;
+
+  const score = Math.max(0, Math.min(100, llmsScore + llmsFullScore + jsonLdScore + pricingScore + robotsScore));
+  const grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 55 ? 'C' : score >= 35 ? 'D' : 'F';
+
+  return {
+    audited: homepageStatus > 0 || llmsTxtStatus > 0 || llmsFullTxtStatus > 0 || robotsPresent,
+    domain,
+    homepageStatus,
+    llmsTxtStatus,
+    llmsTxtSoft404,
+    llmsTxtOk,
+    llmsFullTxtStatus,
+    llmsFullTxtSoft404,
+    llmsFullTxtOk,
+    hasJsonLd,
+    hasJsonLdGraph,
+    hasSoftwareAppSchema,
+    hasOfferSchema,
+    hasSsrPricing,
+    robotsExplicitAiAllow,
+    robotsBlockedCrawlers,
+    score,
+    grade,
+    gaps,
+    timedOut,
+    elapsedMs: Date.now() - startedAt,
   };
 }
