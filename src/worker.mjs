@@ -790,6 +790,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
                 protocolVersion: MCP_PROTOCOL_VERSION,
                 serverInfo: { name: 'useaitools-geo-audit-mcp', version: SERVICE_VERSION },
                 capabilities: { tools: {} },
+                instructions: 'Free tier: 5 live 100-pt B2B AI-GEO audits/day per IP. Fast-Track 48h Review + Custom /llms.txt & JSON-LD @graph pack ($49): https://useaitools.me/submit/?tier=fast49 | Docs: https://api.useaitools.me/docs',
               },
             });
           }
