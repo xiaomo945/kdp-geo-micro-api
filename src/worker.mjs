@@ -32,13 +32,15 @@ const ALLOWED_PACKAGE_TIERS = new Set([
   'geo_sprint_1500',
   'fast_track_49',
   'featured_199',
+  'studio_149',
+  'studio_299_yr',
   'growth_499_qtr',
   'premier_1999_qtr',
   'custom',
 ]);
 const ALLOWED_BILLING_PREFS = new Set(['corporate_card_link', 'corporate_bank_invoice']);
 
-const PAID_OTO_TIERS = new Set(['fast_track_49', 'featured_199']);
+const PAID_OTO_TIERS = new Set(['fast_track_49', 'featured_199', 'studio_149', 'studio_299_yr']);
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
 const BLOCKED_RECEIPT_LOCAL_RX = /^(no-?reply|mailer-daemon|postmaster|bounce|donotreply|admin@localhost)$/i;
@@ -113,8 +115,29 @@ function buildFounderReceiptEmail(leadRecord) {
       : '  None detected on initial 3.5s edge scan.';
 
   const badgeAddOn = buildReceipt241BadgeAddOn(leadRecord);
+  const isStudioBatch = leadRecord.receiptMode === 'studio_batch';
+  const batchDomains =
+    Array.isArray(leadRecord.submittedDomains24h) && leadRecord.submittedDomains24h.length > 0
+      ? leadRecord.submittedDomains24h
+      : [leadRecord.domain];
 
-  const subject = `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
+  const subject = isStudioBatch
+    ? `Multi-tool submission received (${batchDomains.length} domains) + Studio Batch Pass options (${leadRecord.leadId})`
+    : `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
+
+  const offerLinesText = isStudioBatch
+    ? [
+        `We noticed your team submitted ${batchDomains.length} domains in the last 24 hours (${batchDomains.slice(0, 10).join(', ')}).`,
+        'To avoid sending repetitive per-tool emails, we have consolidated your multi-tool options into one Studio summary:',
+        '- Reply "149" to this email: Studio 4-Tool Express Pack ($149 total, save 24% vs single-tool $49 rate) for 4-hour express launch + competitor Alternatives cards + custom /llms.txt and JSON-LD @graph code across up to 4 AI tools (PayPal, Payoneer, or Corporate Invoice sent immediately on reply).',
+        '- Reply "299" to this email: Studio All-Access Pass ($299/yr fixed 12-month term) covering express launch, verified GEO badges, and quarterly /llms-full.txt index refreshes for up to 15 tools in your portfolio (PayPal, Payoneer, or Corporate Invoice sent on reply).',
+      ]
+    : [
+        'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
+        '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a PayPal invoice).',
+        '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, PayPal invoice sent on reply).',
+      ];
+
   const text = [
     `Hi ${leadRecord.domain} team,`,
     '',
@@ -131,9 +154,7 @@ function buildFounderReceiptEmail(leadRecord) {
     'Detected gaps:',
     gapLines,
     '',
-    'Want to skip the standard 14-30 business day free queue and fix these gaps today?',
-    '- Reply "49" to this email: 4-hour express launch on UseAITools.me + competitor Alternatives comparison card + custom /llms.txt and JSON-LD @graph code delivered by email (we will reply immediately with a PayPal invoice).',
-    '- Reply "199" to this email: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + /llms-full.txt index + custom /llms.txt and JSON-LD code, PayPal invoice sent on reply).',
+    ...offerLinesText,
     '',
     badgeAddOn.textBlock,
     '',
@@ -150,6 +171,23 @@ function buildFounderReceiptEmail(leadRecord) {
     audit && Array.isArray(audit.gaps) && audit.gaps.length > 0
       ? audit.gaps.map((g) => `<li style="margin:4px 0;">${escapeXml(g)}</li>`).join('')
       : '<li>None detected on initial 3.5s edge scan.</li>';
+
+  const offerBoxHtml = isStudioBatch
+    ? `<div style="padding:14px 16px;border-radius:10px;background:#eef2ff;border:1px solid #6366f1;font-size:13.5px;margin-bottom:16px;">
+      <strong>Studio Multi-Tool Options (${escapeXml(batchDomains.length)} domains received in 24h: ${escapeXml(batchDomains.slice(0, 10).join(', '))}):</strong>
+      <p style="margin:6px 0 8px;">To keep your inbox clean, we consolidated your studio options here and paused repetitive per-domain emails for 24 hours:</p>
+      <ul style="margin:6px 0 0;padding-left:20px;">
+        <li>Reply <strong>"149"</strong>: <strong>Studio 4-Tool Express Pack ($149)</strong>, 4-hour express launch + competitor cards + custom <code>/llms.txt</code> &amp; <code>JSON-LD @graph</code> for up to 4 tools (PayPal, Payoneer, or Invoice sent immediately).</li>
+        <li>Reply <strong>"299"</strong>: <strong>Studio All-Access Pass ($299/yr, 12-month term)</strong>, express launch + verified GEO badges + quarterly <code>/llms-full.txt</code> refreshes for up to 15 portfolio tools (PayPal, Payoneer, or Invoice sent on reply).</li>
+      </ul>
+    </div>`
+    : `<div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
+      <strong>Skip the 14-30 business day free queue and fix these gaps today:</strong>
+      <ul style="margin:6px 0 0;padding-left:20px;">
+        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (PayPal invoice sent immediately on reply).</li>
+        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, PayPal invoice sent on reply).</li>
+      </ul>
+    </div>`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -170,13 +208,7 @@ function buildFounderReceiptEmail(leadRecord) {
       <strong>Detected gaps:</strong>
       <ul style="margin:6px 0 0;padding-left:20px;">${htmlGapItems}</ul>
     </div>
-    <div style="padding:14px 16px;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;font-size:13.5px;margin-bottom:16px;">
-      <strong>Skip the 14-30 business day free queue and fix these gaps today:</strong>
-      <ul style="margin:6px 0 0;padding-left:20px;">
-        <li>Reply <strong>"49"</strong>: 4-hour express launch + competitor Alternatives comparison card + custom <code>/llms.txt</code> and <code>JSON-LD @graph</code> code delivered by email (PayPal invoice sent immediately on reply).</li>
-        <li>Reply <strong>"199"</strong>: 5-placement spotlight bundle (30-day homepage spotlight + 3 B2B buyer guide placements + <code>/llms-full.txt</code> index + custom <code>/llms.txt</code> &amp; <code>JSON-LD</code> code, PayPal invoice sent on reply).</li>
-      </ul>
-    </div>
+    ${offerBoxHtml}
     ${badgeAddOn.htmlBlock}
     <p style="margin:16px 0 0;font-size:13px;color:#475569;">No action needed if you prefer to remain in the standard free editorial queue.<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
   </div>
@@ -523,7 +555,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           return jsonResponse({
             ok: true,
             service: 'kdp-geo-micro-api',
-            version: '1.5.1',
+            version: '1.5.2',
             endpoints: [
               'GET /health',
               'GET /openapi.yaml',
@@ -705,9 +737,35 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           const receivedAt = now.toISOString();
 
           const emailHash = await sha256ShortHex(workEmail);
+          const emailStateKey = `geolead:email:${emailHash}`;
+          const prevEmailState = (await kvGetJson(env, emailStateKey)) || null;
+          const prevDomains = Array.isArray(prevEmailState?.domains)
+            ? prevEmailState.domains.filter((d) => typeof d === 'string' && d.trim())
+            : prevEmailState?.domain
+              ? [String(prevEmailState.domain)]
+              : [];
+          const submittedDomains24h = Array.from(new Set([...prevDomains, domain])).slice(0, 50);
+          const studioReceiptAlreadySent = Boolean(prevEmailState?.studioReceiptSent);
+
           const receiptDedupeKey = `geolead:receipt:${emailHash}:${domain}`;
-          const alreadySentReceipt = isSubmitFlow && !otoUpgrade ? Boolean(await kvGetJson(env, receiptDedupeKey)) : true;
-          const sendFounderReceipt = isSubmitFlow && !otoUpgrade && !alreadySentReceipt;
+          const alreadySentDomainReceipt = isSubmitFlow && !otoUpgrade ? Boolean(await kvGetJson(env, receiptDedupeKey)) : true;
+
+          let sendFounderReceipt = false;
+          let receiptMode = 'none';
+          if (isSubmitFlow && !otoUpgrade) {
+            if (submittedDomains24h.length >= 2) {
+              if (!studioReceiptAlreadySent && !alreadySentDomainReceipt) {
+                sendFounderReceipt = true;
+                receiptMode = 'studio_batch';
+              } else {
+                sendFounderReceipt = false;
+                receiptMode = 'suppressed_whale_dedupe';
+              }
+            } else if (!alreadySentDomainReceipt) {
+              sendFounderReceipt = true;
+              receiptMode = 'single';
+            }
+          }
 
           const leadRecord = {
             leadId,
@@ -721,15 +779,28 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             auditSummary,
             liveAudit,
             sendFounderReceipt,
+            receiptMode,
+            submittedDomains24h,
             ipHash: rl.ipHash,
             country: request.headers.get('cf-ipcountry') || null,
           };
 
           const leadTtl = 180 * 24 * 60 * 60;
           await kvPutJson(env, `geolead:item:${leadId}`, leadRecord, leadTtl);
-          await kvPutJson(env, `geolead:email:${emailHash}`, { leadId, receivedAt }, 24 * 60 * 60);
+          await kvPutJson(
+            env,
+            emailStateKey,
+            {
+              leadId,
+              domain,
+              receivedAt,
+              domains: submittedDomains24h,
+              studioReceiptSent: studioReceiptAlreadySent || (sendFounderReceipt && receiptMode === 'studio_batch'),
+            },
+            24 * 60 * 60,
+          );
           if (sendFounderReceipt) {
-            await kvPutJson(env, receiptDedupeKey, { leadId, sentAt: receivedAt }, 24 * 60 * 60);
+            await kvPutJson(env, receiptDedupeKey, { leadId, receiptMode, sentAt: receivedAt }, 24 * 60 * 60);
           }
 
           const summaryEntry = {
@@ -780,6 +851,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               sla: '24h',
               liveAudit,
               receiptQueued: Boolean(sendFounderReceipt && env?.RESEND_API_KEY && isSafeFounderReceiptEmail(workEmail)),
+              receiptMode,
+              submittedDomainsCount24h: submittedDomains24h.length,
               message:
                 'Booking request received. Our engineering desk will email your invoice or payment link within 24 hours.',
             },

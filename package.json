@@ -1,6 +1,6 @@
 {
   "name": "kdp-geo-micro-api",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Cloudflare Workers, Apify Pay-Per-Event (PPE) Actor & MCP-ready Micro-API for B2B AI-GEO / llms.txt / structured metadata audits, EU AI Act Article 50 checks, and deterministic Amazon KDP preflight calculations.",
   "type": "module",
   "license": "MIT",

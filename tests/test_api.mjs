@@ -933,4 +933,99 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
   assert.equal(benchAudit.score, 100);
   assert.equal(benchAudit.grade, 'A');
   assert.equal(benchAudit.gaps.length, 0);
+
+  // 12. 24h multi-site Studio consolidation: tool #1 -> single receipt, tool #2 -> Studio Batch ($149/$299/yr), tool #3+ -> suppressed (zero whale spam)
+  const whaleEmails = [];
+  const whaleWorker = createHandler({
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u === 'https://api.resend.com/emails') {
+        whaleEmails.push(JSON.parse(init.body));
+        return new Response('{"id":"ok"}', { status: 200 });
+      }
+      return new Response('<html><head><title>Tool</title></head><body>Tool</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    },
+  });
+  const whaleEnv = {
+    ALLOW_UNAUTHENTICATED_DEMO: 'false',
+    PUBLIC_LEAD_HOURLY_LIMIT: '10',
+    RESEND_API_KEY: 're_whale_test',
+    RATE_LIMIT_KV: mockKv,
+  };
+
+  const w1 = await (
+    await whaleWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.120' },
+        body: JSON.stringify({ workEmail: 'studio@whalelabs.ai', domain: 'tool1.whalelabs.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      whaleEnv,
+    )
+  ).json();
+  assert.equal(w1.receiptQueued, true);
+  assert.equal(w1.receiptMode, 'single');
+  assert.equal(w1.submittedDomainsCount24h, 1);
+  assert.equal(whaleEmails.length, 1);
+  assert.ok(whaleEmails[0].text.includes('Reply "49"'));
+
+  const w2 = await (
+    await whaleWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.120' },
+        body: JSON.stringify({ workEmail: 'studio@whalelabs.ai', domain: 'tool2.whalelabs.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      whaleEnv,
+    )
+  ).json();
+  assert.equal(w2.receiptQueued, true);
+  assert.equal(w2.receiptMode, 'studio_batch');
+  assert.equal(w2.submittedDomainsCount24h, 2);
+  assert.equal(whaleEmails.length, 2);
+  assert.ok(whaleEmails[1].subject.includes('2 domains'));
+  assert.ok(whaleEmails[1].text.includes('Reply "149"') && whaleEmails[1].text.includes('Reply "299"'));
+  assert.ok(whaleEmails[1].text.includes('tool1.whalelabs.ai') && whaleEmails[1].text.includes('tool2.whalelabs.ai'));
+  assert.ok(whaleEmails[1].html.includes('PayPal, Payoneer, or Invoice'));
+  assert.equal(
+    new RegExp(['creem\\.io', ['tryouraitools', 'com'].join('\\.'), 'perm' + 'anent', 'life' + 'time', 'for' + 'ever', '\\u2014'].join('|'), 'i').test(
+      whaleEmails[1].text + '\n' + whaleEmails[1].html,
+    ),
+    false,
+  );
+
+  // Tool #3 within 24h must NOT send another founder receipt email (anti-spam whale dedupe)
+  const w3 = await (
+    await whaleWorker.fetch(
+      new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.120' },
+        body: JSON.stringify({ workEmail: 'studio@whalelabs.ai', domain: 'tool3.whalelabs.ai', packageTier: 'custom', sourcePage: '/submit/' }),
+      }),
+      whaleEnv,
+    )
+  ).json();
+  assert.equal(w3.receiptQueued, false);
+  assert.equal(w3.receiptMode, 'suppressed_whale_dedupe');
+  assert.equal(w3.submittedDomainsCount24h, 3);
+  assert.equal(whaleEmails.length, 2);
+
+  // Explicit studio_149 / studio_299_yr paid OTO tiers are accepted cleanly
+  const wOto = await whaleWorker.fetch(
+    new Request('https://api.example.com/v1/public/geo-sprint-lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.120' },
+      body: JSON.stringify({
+        workEmail: 'studio@whalelabs.ai',
+        domain: 'tool1.whalelabs.ai',
+        packageTier: 'studio_299_yr',
+        sourcePage: '/submit/',
+      }),
+    }),
+    whaleEnv,
+  );
+  assert.equal(wOto.status, 201);
 });
