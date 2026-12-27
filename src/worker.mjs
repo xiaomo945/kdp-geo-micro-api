@@ -753,7 +753,7 @@ async function readJsonBody(request) {
   }
 }
 
-export function createHandler({ fetchImpl = fetch } = {}) {
+export function createHandler({ fetchImpl = fetch, requireLeadStore = false } = {}) {
   const handlerRateMap = new Map();
   const ipReceiptTracker = new Map();
   const handleBadgeAndFlywheel = createBadgeFlywheelHandler({
@@ -1150,6 +1150,9 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             return jsonResponse({ ok: false, error: 'Method Not Allowed. Use POST with application/json.' }, 405);
           }
 
+          if (requireLeadStore && (!env?.RATE_LIMIT_KV?.get || !env.RATE_LIMIT_KV.put)) {
+            return jsonResponse({ ok: false, error: 'Inquiry storage unavailable. Please contact support.' }, 503);
+          }
           const body = await readJsonBody(request);
           const workEmail = String(body.workEmail || body.email || '').trim().toLowerCase();
           if (!workEmail || workEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(workEmail)) {
@@ -1206,7 +1209,14 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             auditSummary = body.auditSummary;
           }
 
-          const otoUpgrade = await isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env);
+          // An unavailable history must never grant upgrade privileges or trigger duplicate receipts.
+          let historyUnavailable = false;
+          let otoUpgrade = false;
+          try {
+            otoUpgrade = await isEligiblePaidOtoUpgrade({ packageTier, workEmail, note }, env);
+          } catch {
+            historyUnavailable = true;
+          }
           const rl = await checkAndIncrementLeadRateLimit(request, env, { otoUpgrade, rateMap: handlerRateMap });
           const rlHeaders = {
             'X-RateLimit-Limit': String(rl.limit),
@@ -1244,7 +1254,12 @@ export function createHandler({ fetchImpl = fetch } = {}) {
 
           const emailHash = await sha256ShortHex(workEmail);
           const emailStateKey = `geolead:email:${emailHash}`;
-          const prevEmailState = (await kvGetJson(env, emailStateKey)) || null;
+          let prevEmailState = null;
+          try {
+            prevEmailState = await kvGetJson(env, emailStateKey);
+          } catch {
+            historyUnavailable = true;
+          }
           const prevDomains = Array.isArray(prevEmailState?.domains)
             ? prevEmailState.domains.filter((d) => typeof d === 'string' && d.trim())
             : prevEmailState?.domain
@@ -1262,7 +1277,9 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           let sendFounderReceipt = false;
           let receiptMode = 'none';
           if (isSubmitFlow && !otoUpgrade) {
-            if (alreadySentDomainReceipt) {
+            if (historyUnavailable) {
+              receiptMode = 'suppressed_history_unavailable';
+            } else if (alreadySentDomainReceipt) {
               sendFounderReceipt = false;
               receiptMode = 'suppressed_domain_dedupe';
             } else if (isFreeTier && (prevIpState.sentCount >= 2 || studioReceiptAlreadySent)) {
@@ -1281,11 +1298,6 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               receiptMode = 'single';
             }
           }
-
-          if (ipReceiptTracker.size > 2000) ipReceiptTracker.clear();
-          if (!fixInquiry) ipReceiptTracker.set(ipHourKey, {
-            sentCount: prevIpState.sentCount + (sendFounderReceipt && isFreeTier ? 1 : 0),
-          });
 
           const leadRecord = {
             leadId,
@@ -1309,25 +1321,45 @@ export function createHandler({ fetchImpl = fetch } = {}) {
 
           // Minimal KV writes (2-3 puts max, down from 6) to stay safely inside Cloudflare KV free daily write limit
           const leadTtl = 180 * 24 * 60 * 60;
-          await kvPutJson(env, `geolead:item:${leadId}`, leadRecord, leadTtl);
+          // One authoritative item per accepted request. Secondary caches are not the commit point.
+          const reportAux = stage => console.warn(JSON.stringify({ event: 'lead_aux_failed', leadId, stage }));
+          try {
+            await kvPutJson(env, `geolead:item:${leadId}`, leadRecord, leadTtl);
+          } catch {
+            console.error(JSON.stringify({ event: 'lead_store_unconfirmed', leadId }));
+            return jsonResponse({ ok: false, error: 'Could not confirm your inquiry. Please contact support with this reference.', leadId }, 503, rlHeaders);
+          }
+          if (historyUnavailable) reportAux('history');
+          if (ipReceiptTracker.size > 2000) ipReceiptTracker.clear();
+          if (!fixInquiry) ipReceiptTracker.set(ipHourKey, {
+            sentCount: prevIpState.sentCount + (sendFounderReceipt && isFreeTier ? 1 : 0),
+          });
+
+
           const nextStudioFlag = studioReceiptAlreadySent || (sendFounderReceipt && receiptMode === 'studio_batch');
           const emailStateChanged =
             !prevEmailState ||
             !alreadySentDomainReceipt ||
             nextStudioFlag !== studioReceiptAlreadySent;
-          if (!fixInquiry && emailStateChanged) {
-            await kvPutJson(
-              env,
-              emailStateKey,
-              {
-                leadId,
-                domain,
-                receivedAt,
-                domains: submittedDomains24h,
-                studioReceiptSent: nextStudioFlag,
-              },
-              24 * 60 * 60,
-            );
+          if (!historyUnavailable && !fixInquiry && emailStateChanged) {
+            try {
+              await kvPutJson(
+                env,
+                emailStateKey,
+                {
+                  leadId,
+                  domain,
+                  receivedAt,
+                  domains: submittedDomains24h,
+                  studioReceiptSent: nextStudioFlag,
+                },
+                24 * 60 * 60,
+              );
+            } catch {
+              reportAux('dedupe');
+              leadRecord.sendFounderReceipt = false;
+              leadRecord.receiptMode = 'suppressed_dedupe_unavailable';
+            }
           }
 
           const summaryEntry = {
@@ -1343,9 +1375,14 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             failedCount: typeof auditSummary?.failedCount === 'number' ? auditSummary.failedCount : null,
           };
 
-          const latest = (await kvGetJson(env, 'geolead:index:latest')) || [];
-          const nextLatest = [summaryEntry, ...latest.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
-          await kvPutJson(env, 'geolead:index:latest', nextLatest, leadTtl);
+          try {
+            const latest = (await kvGetJson(env, 'geolead:index:latest')) ?? [];
+            if (!Array.isArray(latest)) throw new Error('Invalid lead index');
+            const nextLatest = [summaryEntry, ...latest.filter((x) => x && x.leadId !== leadId)].slice(0, 200);
+            await kvPutJson(env, 'geolead:index:latest', nextLatest, leadTtl);
+          } catch {
+            reportAux('index');
+          }
 
           console.log(
             JSON.stringify({
@@ -1373,7 +1410,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               sla: '24h',
               liveAudit,
               receiptQueued: queueFounderReceipt(leadRecord, env),
-              receiptMode,
+              receiptMode: leadRecord.receiptMode,
               submittedDomainsCount24h: fixInquiry ? 0 : submittedDomains24h.length,
               message: isSubmitFlow && isFreeTier
                 ? 'Submission received for standard editorial review. No payment required.'
@@ -1483,4 +1520,4 @@ export function createHandler({ fetchImpl = fetch } = {}) {
   };
 }
 
-export default createHandler();
+export default createHandler({ requireLeadStore: true });
