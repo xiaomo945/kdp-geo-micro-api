@@ -1054,7 +1054,11 @@ test('POST /v1/public/geo-sprint-lead & /v1/public/geo-lead validate, persist to
     const body = await r.json();
     assert.ok(kvPutCount - beforePuts <= 3, `Expected <=3 KV puts per submit, got ${kvPutCount - beforePuts}`);
     if (i === 1) assert.equal(body.receiptMode, 'single');
-    if (i === 2) assert.equal(body.receiptMode, 'studio_batch');
+    assert.equal(body.submittedDomainsCount24h, 1);
+    if (i === 2) {
+      assert.equal(body.receiptMode, 'single');
+      assert.doesNotMatch(JSON.stringify(burstEmails[1]), /studioapp1\.ai|Studio Batch/);
+    }
     if (i >= 3) assert.equal(body.receiptMode, 'suppressed_ip_quota_guard');
   }
   // 4 different emails from same IP burned ONLY 2 Resend emails total (0 admin + 2 founder)!

@@ -166,6 +166,7 @@ const ADVERTISE_OFFER_CATALOG = new Map([
   ['newsletter_1990_12x', 'Newsletter 12-Issue ($1,990)'],
 ]);
 const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
+  '[Selected: Multi-tool quote only]',
   ...Array.from(ADVERTISE_OFFER_CATALOG.values()).map((lbl) => `[Selected: ${lbl}]`),
   '[Newsletter Sponsor $199/issue]',
   '[Newsletter 4-Issue Flight $699]',
@@ -179,12 +180,20 @@ const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
 const ADVERTISE_SOURCE_RX = /^\/advertise(?:\/|$|\?|#)/i;
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
+function isFixPackInquiry(tier, source, note) {
+  return tier === 'custom' && source === '/submit/' &&
+    note.startsWith('[1-CLICK OTO: $19 Self-Serve GEO Fix Pack + 72h Review | Tool: ');
+}
+
 function classifyLeadNotification(leadRecord) {
   const tier = String(leadRecord?.packageTier || '').trim();
   const sourcePage = String(leadRecord?.sourcePage || '').trim().toLowerCase();
   const offerCode = String(leadRecord?.offerCode || '').trim();
   const note = String(leadRecord?.note || '').trim();
 
+  if (isFixPackInquiry(tier, sourcePage, note)) {
+    return { kind: 'advertise_inquiry', sendAdminAlert: true, subjectTag: 'AD INQUIRY', matchedOffer: '$19 GEO Fix Pack inquiry' };
+  }
   if (PAID_ALERT_TIERS.has(tier)) {
     return {
       kind: 'paid_tier',
@@ -291,6 +300,20 @@ function buildFounderReceiptEmail(leadRecord) {
       ? audit.gaps.map((g, i) => `  ${i + 1}. ${g}`).join('\n')
       : '  None detected on initial 3.5s edge scan.';
 
+  if (['fast_track_49','featured_199'].includes(leadRecord.packageTier) && leadRecord.sourcePage === '/submit/') {
+    const plan = leadRecord.packageTier === 'fast_track_49' ? 'Fast-Track ($49)' : 'Same-Day Spotlight ($199)';
+    const method = leadRecord.billingPref === 'corporate_bank_invoice' ? 'bank transfer and invoice' : 'card link and invoice';
+    const subject = `${plan} request received for ${leadRecord.domain} (${leadRecord.leadId})`;
+    const lines = [
+      `We received your ${plan} inquiry for ${leadRecord.domain}. Reference: ${leadRecord.leadId}.`,
+      'This is not a payment confirmation. No charge was made through this form.',
+      `Your preference is ${method}. We will confirm the scope and billing details separately.`,
+      'If an invoice is needed, please provide the billing name when the editorial desk contacts you. Do not email card or bank credentials.',
+      'UseAITools.me Editorial Desk',
+    ];
+    return { subject, text: lines.join('\n\n'), html: '<!doctype html><html lang="en"><body>' +
+      lines.map(line => '<p>' + escapeXml(line) + '</p>').join('') + '</body></html>' };
+  }
   const badgeAddOn = buildReceipt241BadgeAddOn(leadRecord);
   const isStudioBatch = leadRecord.receiptMode === 'studio_batch';
   const batchDomains =
@@ -492,6 +515,10 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
     const text = [
       `Lead ID: ${leadRecord.leadId}`,
       `Classification: ${classification.kind}`,
+      ...(classification.kind === 'paid_tier' ? [
+        'INQUIRY ONLY. No payment verified. Confirm scope, billing and ownership before invoicing.',
+        'Use only the current request. Never infer a portfolio from IP, timing or an unverified email.',
+      ] : []),
       `Received: ${leadRecord.receivedAt}`,
       `Email: ${leadRecord.workEmail}`,
       `Domain: ${leadRecord.domain}`,
@@ -1199,7 +1226,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             );
           }
 
-          const isSubmitFlow = sourcePage.toLowerCase().startsWith('/submit');
+          const fixInquiry = isFixPackInquiry(packageTier, sourcePage.toLowerCase(), note);
+          const isSubmitFlow = !fixInquiry && sourcePage.toLowerCase().startsWith('/submit');
           let liveAudit = null;
           if (isSubmitFlow && !otoUpgrade) {
             liveAudit = await runSubmitLiveAudit(domain, { fetchImpl, timeoutMs: 3500 });
@@ -1228,9 +1256,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
 
           // Per-IP hourly free receipt guard (stops multi-email same-IP studios from burning Resend daily quota)
           const ipHourKey = `${rl.ipHash}:${rl.hourBucket}`;
-          const prevIpState = ipReceiptTracker.get(ipHourKey) || { sentCount: 0, domains: [] };
-          const ipDomains = Array.from(new Set([...prevIpState.domains, domain])).slice(0, 50);
-          const combinedDomains = Array.from(new Set([...submittedDomains24h, ...ipDomains])).slice(0, 50);
+          const prevIpState = ipReceiptTracker.get(ipHourKey) || { sentCount: 0 };
           const isFreeTier = !PAID_ALERT_TIERS.has(packageTier);
 
           let sendFounderReceipt = false;
@@ -1242,7 +1268,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             } else if (isFreeTier && (prevIpState.sentCount >= 2 || studioReceiptAlreadySent)) {
               sendFounderReceipt = false;
               receiptMode = 'suppressed_ip_quota_guard';
-            } else if (combinedDomains.length >= 2 || (isFreeTier && prevIpState.sentCount === 1)) {
+            } else if (submittedDomains24h.length >= 2) {
               if (!studioReceiptAlreadySent && (!isFreeTier || prevIpState.sentCount < 2)) {
                 sendFounderReceipt = true;
                 receiptMode = 'studio_batch';
@@ -1257,9 +1283,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           }
 
           if (ipReceiptTracker.size > 2000) ipReceiptTracker.clear();
-          ipReceiptTracker.set(ipHourKey, {
+          if (!fixInquiry) ipReceiptTracker.set(ipHourKey, {
             sentCount: prevIpState.sentCount + (sendFounderReceipt && isFreeTier ? 1 : 0),
-            domains: ipDomains,
           });
 
           const leadRecord = {
@@ -1290,7 +1315,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             !prevEmailState ||
             !alreadySentDomainReceipt ||
             nextStudioFlag !== studioReceiptAlreadySent;
-          if (emailStateChanged) {
+          if (!fixInquiry && emailStateChanged) {
             await kvPutJson(
               env,
               emailStateKey,
@@ -1349,7 +1374,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               liveAudit,
               receiptQueued: queueFounderReceipt(leadRecord, env),
               receiptMode,
-              submittedDomainsCount24h: combinedDomains.length,
+              submittedDomainsCount24h: fixInquiry ? 0 : submittedDomains24h.length,
               message: isSubmitFlow && isFreeTier
                 ? 'Submission received for standard editorial review. No payment required.'
                 : 'Inquiry received. We will confirm scope and billing separately within 24 hours.',
