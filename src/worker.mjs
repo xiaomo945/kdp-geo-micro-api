@@ -166,6 +166,7 @@ const ADVERTISE_OFFER_CATALOG = new Map([
   ['newsletter_1990_12x', 'Newsletter 12-Issue ($1,990)'],
 ]);
 const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
+  '[Selected: Multi-tool quote only]',
   ...Array.from(ADVERTISE_OFFER_CATALOG.values()).map((lbl) => `[Selected: ${lbl}]`),
   '[Newsletter Sponsor $199/issue]',
   '[Newsletter 4-Issue Flight $699]',
