@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHandler} from '../src/worker.mjs'
 let seq=0
-async function collect(body){
+async function collect(body,subjectFlag){
  const id=++seq
  const store=new Map(),mail=[],tasks=[]
  const worker=createHandler({fetchImpl:async(url,init)=>{
@@ -12,7 +12,7 @@ async function collect(body){
  const response=await worker.fetch(new Request('https://api.example.org/v1/public/geo-sprint-lead',{
  method:'POST',headers:{'content-type':'application/json','cf-connecting-ip':'192.0.2.'+id},
  body:JSON.stringify({billingPref:'corporate_card_link',sourcePage:'/advertise/',...body,workEmail:'owner@sample'+id+'.invalid',domain:'sample'+id+'.invalid'})
- }),{ENABLE_FOUNDER_RECEIPT:'true',LEAD_NOTIFY_EMAIL:'sales@example.org',RESEND_API_KEY:'mock',RATE_LIMIT_KV:{get:async k=>store.get(k)??null,put:async(k,v)=>store.set(k,v)}},{waitUntil:t=>tasks.push(t)})
+ }),{SPONSOR_INQUIRY_SUBJECT:subjectFlag,ENABLE_FOUNDER_RECEIPT:'true',LEAD_NOTIFY_EMAIL:'sales@example.org',RESEND_API_KEY:'mock',RATE_LIMIT_KV:{get:async k=>store.get(k)??null,put:async(k,v)=>store.set(k,v)}},{waitUntil:t=>tasks.push(t)})
  const reply=await response.json()
  await Promise.all(tasks)
  assert.equal(response.status,201,reply.error)
@@ -104,4 +104,29 @@ for(const [offerCode,packageTier,note] of [
  const {summary,admin}=await collect({offerCode,packageTier,note})
  assert.equal(summary.offerReview,'conflict')
  assert.match(admin.text,/HOLD/)
+})
+
+const expectedRates=['49/mo','99/mo','199/mo','399/mo','129/qtr','269/qtr','499/qtr','999/qtr','499/yr','990/yr','1,990/yr','3,990/yr']
+for (const [i,amount] of expectedRates.entries()) test('admin preview matches '+amount, async()=>{
+ const body={offerCode:'rate_'+i,packageTier:tiers[i],note:'not-for-subject'}
+ const legacy=await collect(body)
+ const modern=await collect(body,'true')
+ for(const {admin} of [legacy,modern]){
+  const preview=admin.text.split('\n')[0]
+  assert(preview.includes('($'+amount+')'))
+  assert.match(preview,/INQUIRY ONLY.*No payment verified/)
+  assert(!admin.subject.includes(body.note))
+ }
+ assert(legacy.admin.subject.includes(' '+tiers[i]+']'))
+ assert(modern.admin.subject.startsWith('[NEW AD INQUIRY] INQUIRY ONLY | Tier '))
+ assert(modern.admin.subject.includes('($'+amount+')'))
+ assert(!modern.admin.subject.includes(tiers[i]))
+})
+test('unverified inquiries do not suggest a price',async()=>{
+ for(const item of [{offerCode:'rate_1',note:'[Selected: Tier 3 Monthly ($199/mo)]'},{note:'[Selected: Tier 3 Monthly ($199/mo)]'}]){
+  const {admin}=await collect({...item,packageTier:'featured_199'},'true')
+  assert.match(admin.subject,/HOLD/)
+  assert.doesNotMatch(admin.subject,/featured_199|\$/)
+  assert.doesNotMatch(admin.text,/Validated Offer:/)
+ }
 })

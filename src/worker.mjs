@@ -578,8 +578,18 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   if (resendKey && notifyTo && (classification.sendAdminAlert || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
     const { offerReview } = sponsorSummary(leadRecord);
-    const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
+    // Legacy routing buckets can include a different amount from the selected rate.
+    // Leave the subject intact until inbox filters support the inquiry-only format.
+    const selected = offerReview === 'catalog_inquiry' && ADVERTISE_OFFER_CATALOG.get(leadRecord.offerCode);
+    const brief = selected ? 'INQUIRY ONLY | ' + selected
+      : offerReview === 'conflict' ? 'HOLD | Conflicting selection'
+      : offerReview === 'manual' ? 'HOLD | No catalog code' : '';
+    const routing = brief && env?.SPONSOR_INQUIRY_SUBJECT === 'true'
+      ? '[NEW AD INQUIRY] ' + brief + ' |'
+      : `[NEW ${classification.subjectTag} ${leadRecord.packageTier}]`;
+    const subject = `${routing} ${leadRecord.domain} (${leadRecord.leadId})`;
     const text = [
+      ...(brief ? [brief + ' | No payment verified. Do not invoice from the routing bucket.'] : []),
       `Lead ID: ${leadRecord.leadId}`,
       `Classification: ${classification.kind}`,
       ...(classification.kind === 'paid_tier' ? [
@@ -592,7 +602,7 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
       `Package Tier (routing bucket only): ${leadRecord.packageTier}`,
       ...(offerReview === 'conflict' ? ['HOLD: conflicting offer, route or selection. Inspect the full inquiry before quoting. No payment verified.'] : []),
       ...(offerReview === 'manual' ? ['No catalog code. Requires manual review of the original inquiry before quoting.'] : []),
-      ...(offerReview !== 'conflict' && classification.matchedOffer ? [`Validated Offer: ${classification.matchedOffer}`] : []),
+      ...(offerReview === 'catalog_inquiry' && classification.matchedOffer ? [`Validated Offer: ${classification.matchedOffer}`] : []),
       ...(leadRecord.offerCode ? [`Offer Code: ${leadRecord.offerCode}`] : []),
       `Billing Pref: ${leadRecord.billingPref}`,
       `Source Page: ${leadRecord.sourcePage}`,
