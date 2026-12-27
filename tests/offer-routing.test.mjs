@@ -1,0 +1,75 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createHandler} from '../src/worker.mjs'
+let seq=0
+async function collect(body){
+ const id=++seq
+ const store=new Map(),mail=[],tasks=[]
+ const worker=createHandler({fetchImpl:async(url,init)=>{
+   if(String(url)==='https://api.resend.com/emails'){mail.push(JSON.parse(init.body));return new Response('{}',{status:200})}
+   return new Response('offline',{status:404})
+ }})
+ const response=await worker.fetch(new Request('https://api.example.org/v1/public/geo-sprint-lead',{
+ method:'POST',headers:{'content-type':'application/json','cf-connecting-ip':'192.0.2.'+id},
+ body:JSON.stringify({billingPref:'corporate_card_link',sourcePage:'/advertise/',...body,workEmail:'owner@sample'+id+'.invalid',domain:'sample'+id+'.invalid'})
+ }),{ENABLE_FOUNDER_RECEIPT:'true',LEAD_NOTIFY_EMAIL:'sales@example.org',RESEND_API_KEY:'mock',RATE_LIMIT_KV:{get:async k=>store.get(k)??null,put:async(k,v)=>store.set(k,v)}},{waitUntil:t=>tasks.push(t)})
+ const reply=await response.json()
+ await Promise.all(tasks)
+ assert.equal(response.status,201,reply.error)
+ const latest=JSON.parse(store.get('geolead:item:'+reply.leadId))
+ const index=JSON.parse(store.get("geolead:index:latest"))
+ return {summary:index[0],reply,latest,mail,admin:mail.find(x=>x.to.includes('sales@example.org'))}
+}
+
+
+const tiers=['fast_track_49','featured_199','featured_199','custom','fast_track_49','featured_199','growth_499_qtr','custom','fast_track_49','custom','custom','custom']
+for (const [i,packageTier] of tiers.entries()) test('preserve inquiry '+i,async()=>{
+ const offerCode='rate_'+i
+ const {summary,admin,reply,latest}=await collect({packageTier,offerCode,note:'private text'})
+ assert.equal(summary.offerCode,offerCode)
+ assert.equal(summary.offerReview,'catalog_inquiry')
+ assert.equal(summary.leadId,latest.leadId)
+ assert(!JSON.stringify(summary).includes('private text'))
+ assert.equal(reply.offerCode,undefined)
+ assert(admin.text.includes('Offer Code: '+offerCode))
+})
+for(const [name,input] of Object.entries({
+ tier:{packageTier:'custom'},
+ code:{note:'[Selected: Tier 3 Monthly ($199/mo)] test'},
+ source:{sourcePage:'/submit/'},
+ lookalike:{sourcePage:'/advertiser-faq'},
+ alias:{note:'[Selected: Growth Exposure Pack ($199/mo)] test'},
+ newsletter:{note:'[Newsletter Sponsor $199/issue] test'},
+ multiple:{note:'[Selected: Tier 2 Monthly ($99/mo)] [Selected: Tier 3 Monthly ($199/mo)] test'},
+}))test('conflicting '+name,async()=>{
+ const {admin,summary,latest}=await collect({packageTier:'featured_199',offerCode:'rate_1',...input})
+ assert.equal(latest.offerCode,'rate_1')
+ assert.equal(summary.offerReview,'conflict')
+ assert.equal(summary.offerCode,null)
+ assert.match(admin.text,/HOLD/)
+ assert.doesNotMatch(admin.text,/Validated Offer:/)
+})
+test('legacy sponsor requires full review',async()=>{
+ const {summary,admin}=await collect({packageTier:'featured_199',note:'[Selected: Tier 2 Monthly ($99/mo)]'})
+ assert.equal(summary.offerReview,'manual')
+ assert.equal(summary.offerCode,null)
+ assert.match(admin.text,/manual review/)
+})
+test('free submission stays outside sponsorship',async()=>{
+ const {summary,admin}=await collect({packageTier:'custom',sourcePage:'/submit/'})
+ assert.equal(summary.offerReview,undefined)
+ assert.equal(admin,undefined)
+})
+for (const [offerCode,packageTier,note] of [
+ ['newsletter_199_issue','featured_199','[Newsletter Sponsor $199/issue]'],
+ ['newsletter_699_4x','custom','[Newsletter 4-Issue Flight $699]'],
+ ['newsletter_1990_12x','custom','[Newsletter 12-Issue Flight $1,990]'],
+ ['geo_sprint_1500','geo_sprint_1500',''],
+ ['rate_0','fast_track_49','[Selected: Tier 1 Mention ($49/mo)]'],
+ ['rate_2','featured_199','[Selected: Growth Exposure Pack ($199/mo)]'],
+])test('catalog alias '+offerCode,async()=>{
+ const {summary,admin}=await collect({offerCode,packageTier,note,sourcePage:'/advertise?src=test'})
+ assert.equal(summary.offerReview,'catalog_inquiry')
+ assert.equal(summary.offerCode,offerCode)
+ assert(admin.text.includes('Validated Offer:'))
+})

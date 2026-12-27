@@ -185,6 +185,33 @@ function isFixPackInquiry(tier, source, note) {
     note.startsWith('[1-CLICK OTO: $19 Self-Serve GEO Fix Pack + 72h Review | Tool: ');
 }
 
+// These buckets are shared between several prices. Never use them as invoices.
+const SPONSOR_BUCKETS = new Map([
+  ['rate_0', 'fast_track_49'], ['rate_1', 'featured_199'], ['rate_2', 'featured_199'], ['rate_3', 'custom'],
+  ['rate_4', 'fast_track_49'], ['rate_5', 'featured_199'], ['rate_6', 'growth_499_qtr'], ['rate_7', 'custom'],
+  ['rate_8', 'fast_track_49'], ['rate_9', 'custom'], ['rate_10', 'custom'], ['rate_11', 'custom'],
+  ['newsletter_199_issue', 'featured_199'], ['newsletter_699_4x', 'custom'], ['newsletter_1990_12x', 'custom'],
+  ['geo_sprint_1500', 'geo_sprint_1500'],
+]);
+const SPONSOR_ALIASES = new Map([
+  ['rate_0', '[Selected: Tier 1 Mention ($49/mo)]'],
+  ['rate_2', '[Selected: Growth Exposure Pack ($199/mo)]'],
+  ['newsletter_199_issue', '[Newsletter Sponsor $199/issue]'],
+  ['newsletter_699_4x', '[Newsletter 4-Issue Flight $699]'],
+  ['newsletter_1990_12x', '[Newsletter 12-Issue Flight $1,990]'],
+]);
+function sponsorSummary({ sourcePage, packageTier, offerCode, note }) {
+  const sponsorPage = /^\/advertise\/?(?:[?#]|$)/i.test(sourcePage);
+  if (!offerCode) return sponsorPage ? { offerCode: null, offerReview: 'manual' } : {};
+  const selectors = note.match(/\[(?:Selected:|Newsletter\b)[^\]]*\]/gi) || [];
+  const allowed = new Set([`[Selected: ${ADVERTISE_OFFER_CATALOG.get(offerCode)}]`, SPONSOR_ALIASES.get(offerCode)]);
+  if (!sponsorPage || SPONSOR_BUCKETS.get(offerCode) !== packageTier ||
+      selectors.length > 1 || (selectors.length && !allowed.has(selectors[0]))) {
+    return { offerCode: null, offerReview: 'conflict' };
+  }
+  return { offerCode, offerReview: 'catalog_inquiry' };
+}
+
 function classifyLeadNotification(leadRecord) {
   const tier = String(leadRecord?.packageTier || '').trim();
   const sourcePage = String(leadRecord?.sourcePage || '').trim().toLowerCase();
@@ -511,6 +538,7 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   const allowFreeAdminEmail = String(env?.SEND_FREE_ADMIN_EMAIL || 'false').trim().toLowerCase() === 'true';
   if (resendKey && notifyTo && (classification.sendAdminAlert || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
+    const { offerReview } = sponsorSummary(leadRecord);
     const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
     const text = [
       `Lead ID: ${leadRecord.leadId}`,
@@ -523,7 +551,9 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
       `Email: ${leadRecord.workEmail}`,
       `Domain: ${leadRecord.domain}`,
       `Package Tier (routing bucket only): ${leadRecord.packageTier}`,
-      ...(classification.matchedOffer ? [`Validated Offer: ${classification.matchedOffer}`] : []),
+      ...(offerReview === 'conflict' ? ['HOLD: conflicting offer, route or selection. Inspect the full inquiry before quoting. No payment verified.'] : []),
+      ...(offerReview === 'manual' ? ['No catalog code. Requires manual review of the original inquiry before quoting.'] : []),
+      ...(offerReview !== 'conflict' && classification.matchedOffer ? [`Validated Offer: ${classification.matchedOffer}`] : []),
       ...(leadRecord.offerCode ? [`Offer Code: ${leadRecord.offerCode}`] : []),
       `Billing Pref: ${leadRecord.billingPref}`,
       `Source Page: ${leadRecord.sourcePage}`,
@@ -1363,6 +1393,7 @@ export function createHandler({ fetchImpl = fetch, requireLeadStore = false } = 
           }
 
           const summaryEntry = {
+            ...sponsorSummary(leadRecord),
             leadId,
             receivedAt,
             workEmail,
