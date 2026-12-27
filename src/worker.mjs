@@ -148,6 +148,11 @@ const PAID_ALERT_TIERS = new Set([
   'premier_1999_qtr',
 ]);
 const ADVERTISE_OFFER_CATALOG = new Map([
+  ["agency_10_month", "Agency 10-Slot Pack ($343/mo)"],
+  ["agency_5_month", "Agency 5-Slot Pack ($196/mo)"],
+  ["research_999_qtr", "Verified Challenger GEO & TCO Pack - Co-Research ($999/qtr)"],
+  ["challenger_499_qtr", "Verified Challenger GEO & TCO Pack - Standard ($499/qtr)"],
+  ["premier_1999_qtr", "Sitewide Premier Sponsor ($1,999/qtr)"],
   ['geo_sprint_1500', '$1,500 - 7-Day GEO Sprint'],
   ['rate_0', 'Tier 1 Monthly ($49/mo)'],
   ['rate_1', 'Tier 2 Monthly ($99/mo)'],
@@ -187,6 +192,11 @@ function isFixPackInquiry(tier, source, note) {
 
 // These buckets are shared between several prices. Never use them as invoices.
 const SPONSOR_BUCKETS = new Map([
+  ["agency_10_month", "custom"],
+  ["agency_5_month", "custom"],
+  ["research_999_qtr", "custom"],
+  ["challenger_499_qtr", "growth_499_qtr"],
+  ["premier_1999_qtr", "premier_1999_qtr"],
   ['rate_0', 'fast_track_49'], ['rate_1', 'featured_199'], ['rate_2', 'featured_199'], ['rate_3', 'custom'],
   ['rate_4', 'fast_track_49'], ['rate_5', 'featured_199'], ['rate_6', 'growth_499_qtr'], ['rate_7', 'custom'],
   ['rate_8', 'fast_track_49'], ['rate_9', 'custom'], ['rate_10', 'custom'], ['rate_11', 'custom'],
@@ -200,13 +210,42 @@ const SPONSOR_ALIASES = new Map([
   ['newsletter_699_4x', '[Newsletter 4-Issue Flight $699]'],
   ['newsletter_1990_12x', '[Newsletter 12-Issue Flight $1,990]'],
 ]);
+// Exact display variants from the booking cards and planner. Never infer a code from prose.
+const DESK_LABELS = new Map([
+  ["[Selected: Newsletter Single Issue ($199/issue)]", "newsletter_199_issue"],
+  ["[Selected: Newsletter 4-Issue Flight ($699 / 4 issues)]", "newsletter_699_4x"],
+  ["[Selected: Newsletter 12-Issue Flight ($1,990 / 12 issues)]", "newsletter_1990_12x"],
+  ["[Selected: Q1 2027 Jan Week 1 (Jan 5) - $199]", "newsletter_199_issue"],
+  ["[Selected: Q1 2027 Jan Week 2 (Jan 12) - $199]", "newsletter_199_issue"],
+  ["[Selected: Q1 2027 Jan Week 3 (Jan 19) - $199]", "newsletter_199_issue"],
+  ["[Selected: Q1 2027 Jan Week 4 (Jan 26) - $199]", "newsletter_199_issue"],
+  ["[Selected: Sitewide Premier Sponsor ($1,999/qtr)]", "premier_1999_qtr"],
+  ["[Selected: Verified Challenger GEO & TCO Pack - Standard ($499/qtr)]", "challenger_499_qtr"],
+  ["[Selected: Verified Challenger GEO & TCO Pack - Co-Research ($999/qtr)]", "research_999_qtr"],
+  ["[Selected: $1,500 7-Day GEO Citation Sprint (6 Verifiable Deliverables)]", "geo_sprint_1500"],
+  ["[Selected: Agency 5-Slot Pack ($196/mo)]", "agency_5_month"],
+  ["[Selected: Agency 10-Slot Pack ($343/mo)]", "agency_10_month"],
+  ["[Selected: Verified Challenger Pack ($499/qtr)]", "challenger_499_qtr"],
+  ["[Selected: Co-Research Challenger ($999/qtr)]", "research_999_qtr"],
+  ["[Selected: 7-Day GEO Citation Sprint ($1,500)]", "geo_sprint_1500"],
+  ["[Selected: Newsletter Sponsor ($199/issue)]", "newsletter_199_issue"],
+  ["[Selected: Newsletter 4-Issue ($699)]", "newsletter_699_4x"],
+  ["[Selected: Newsletter 12-Issue ($1,990)]", "newsletter_1990_12x"],
+  ["[Selected: Sitewide Premier ($1,999/qtr)]", "premier_1999_qtr"]
+]);
 function sponsorSummary({ sourcePage, packageTier, offerCode, note }) {
   const sponsorPage = /^\/advertise\/?(?:[?#]|$)/i.test(sourcePage);
   if (!offerCode) return sponsorPage ? { offerCode: null, offerReview: 'manual' } : {};
   const selectors = note.match(/\[(?:Selected:|Newsletter\b)[^\]]*\]/gi) || [];
-  const allowed = new Set([`[Selected: ${ADVERTISE_OFFER_CATALOG.get(offerCode)}]`, SPONSOR_ALIASES.get(offerCode)]);
+  const prefix = SPONSOR_ALIASES.get(offerCode);
+  const expected = '[Selected: ' + ADVERTISE_OFFER_CATALOG.get(offerCode) + ']';
+  const matches = token => token === expected || DESK_LABELS.get(token) === offerCode;
+  // The newsletter form adds both a product prefix and one selection (a date or a flight).
+  const pair = offerCode.startsWith('newsletter_') && selectors.length === 2 &&
+    selectors[0] === prefix && matches(selectors[1]) && note.startsWith(selectors.join(' '));
+  const single = selectors.length === 1 && (selectors[0] === prefix || matches(selectors[0]));
   if (!sponsorPage || SPONSOR_BUCKETS.get(offerCode) !== packageTier ||
-      selectors.length > 1 || (selectors.length && !allowed.has(selectors[0]))) {
+      (selectors.length && !single && !pair)) {
     return { offerCode: null, offerReview: 'conflict' };
   }
   return { offerCode, offerReview: 'catalog_inquiry' };

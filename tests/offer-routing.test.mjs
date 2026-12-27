@@ -73,3 +73,35 @@ for (const [offerCode,packageTier,note] of [
  assert.equal(summary.offerCode,offerCode)
  assert(admin.text.includes('Validated Offer:'))
 })
+
+for(const [offerCode,packageTier,note] of [
+ ['agency_5_month','custom','[Selected: Agency 5-Slot Pack ($196/mo)]'],
+ ['agency_10_month','custom','[Selected: Agency 10-Slot Pack ($343/mo)]'],
+ ['research_999_qtr','custom','[Selected: Co-Research Challenger ($999/qtr)]'],
+ ['challenger_499_qtr','growth_499_qtr','[Selected: Verified Challenger Pack ($499/qtr)]'],
+ ['premier_1999_qtr','premier_1999_qtr','[Selected: Sitewide Premier ($1,999/qtr)]'],
+ ['newsletter_199_issue','featured_199','[Newsletter Sponsor $199/issue] [Selected: Q1 2027 Jan Week 2 (Jan 12) - $199]'],
+ ['newsletter_699_4x','custom','[Newsletter 4-Issue Flight $699] [Selected: Newsletter 4-Issue ($699)]'],
+ ['newsletter_1990_12x','custom','[Newsletter 12-Issue Flight $1,990] [Selected: Newsletter 12-Issue ($1,990)]'],
+]){
+ test('desk '+offerCode,async()=>{
+  const body={packageTier,offerCode,note}
+  const {summary,admin}=await collect(body)
+  assert.equal(summary.offerReview,'catalog_inquiry')
+  assert.equal(summary.offerCode,offerCode)
+  assert(admin.text.includes('Offer Code: '+offerCode))
+  const other=await collect({...body,note:note+' [Selected: another offer]'})
+  assert.equal(other.summary.offerReview,'conflict')
+  assert.match(other.admin.text,/HOLD/)
+ })
+}
+for(const [offerCode,packageTier,note] of [
+ ['rate_6','growth_499_qtr','[Selected: Verified Challenger Pack ($499/qtr)]'],
+ ['rate_7','custom','[Selected: Co-Research Challenger ($999/qtr)]'],
+ ['newsletter_199_issue','featured_199','[Newsletter Sponsor $199/issue] [Selected: Newsletter 4-Issue ($699)]'],
+ ['newsletter_699_4x','custom','[Newsletter Sponsor $199/issue] [Selected: Newsletter 4-Issue ($699)]'],
+])test('crossed selection '+note,async()=>{
+ const {summary,admin}=await collect({offerCode,packageTier,note})
+ assert.equal(summary.offerReview,'conflict')
+ assert.match(admin.text,/HOLD/)
+})
