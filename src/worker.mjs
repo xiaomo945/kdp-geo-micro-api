@@ -179,6 +179,30 @@ const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
 const ADVERTISE_SOURCE_RX = /^\/advertise(?:\/|$|\?|#)/i;
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
+// Keep display aliases separate from eligibility for alerts. Never put buyer free text in a subject.
+const AD_DISPLAY_PREFIXES = [
+  ...ADVERTISE_VALID_NOTE_PREFIXES,
+  '[Selected: Verified Challenger GEO & TCO Pack - Standard ($499/qtr)]',
+  '[Selected: Verified Challenger Pack ($499/qtr)]',
+  '[Selected: Challenger / Growth ($499/qtr)]',
+  '[Selected: Tier 1 Mention ($49/mo)]',
+  '[Selected: Growth Exposure Pack ($199/mo)]',
+  '[Selected: Sitewide Premier Sponsor ($1,999/qtr)]',
+  '[Selected: Sitewide Premier ($1,999/qtr)]',
+  '[Selected: $1,500 7-Day GEO Citation Sprint (6 Verifiable Deliverables)]',
+  '[Selected: 7-Day GEO Citation Sprint ($1,500)]',
+];
+
+function adSelectionHint(record) {
+  if (!ADVERTISE_SOURCE_RX.test(String(record.sourcePage || '').trim())) return '';
+  const note = String(record.note || '').trim();
+  const prefix = AD_DISPLAY_PREFIXES.find(item => note.startsWith(item));
+  const label = prefix?.slice(1, -1).replace(/^Selected: /, '');
+  const codeLabel = ADVERTISE_OFFER_CATALOG.get(record.offerCode);
+  if (codeLabel && label && label !== codeLabel) return 'Check selection against offer code';
+  return codeLabel || label || 'Check selection manually';
+}
+
 function classifyLeadNotification(leadRecord) {
   const tier = String(leadRecord?.packageTier || '').trim();
   const sourcePage = String(leadRecord?.sourcePage || '').trim().toLowerCase();
@@ -488,8 +512,11 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
   const allowFreeAdminEmail = String(env?.SEND_FREE_ADMIN_EMAIL || 'false').trim().toLowerCase() === 'true';
   if (resendKey && notifyTo && (classification.sendAdminAlert || allowFreeAdminEmail)) {
     const notifyFrom = String(env?.LEAD_NOTIFY_FROM || 'alerts@useaitools.me').trim();
-    const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${leadRecord.domain} (${leadRecord.leadId})`;
+    const selection = adSelectionHint(leadRecord);
+    const hint = selection && env?.SPONSOR_SELECTION_PREVIEW === 'true' ? 'Inquiry only: ' + selection + ' | ' : '';
+    const subject = `[NEW ${classification.subjectTag} ${leadRecord.packageTier}] ${hint}${leadRecord.domain} (${leadRecord.leadId})`;
     const text = [
+      ...(selection ? ['HOLD | Inquiry only. Verify the selected offer and term before billing. Payment has not been verified.', 'Selection hint: ' + selection] : []),
       `Lead ID: ${leadRecord.leadId}`,
       `Classification: ${classification.kind}`,
       `Received: ${leadRecord.receivedAt}`,
