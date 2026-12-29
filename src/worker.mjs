@@ -179,6 +179,33 @@ const ADVERTISE_VALID_NOTE_PREFIXES = new Set([
 const ADVERTISE_SOURCE_RX = /^\/advertise(?:\/|$|\?|#)/i;
 const ORIG_REF_RX = /\bGEO-\d{8}-[A-F0-9]{6}\b/i;
 
+// Only approved public labels belong in the list view. Never copy free text or infer payment.
+const DISPLAY_OFFERS = new Set([
+  ...Array.from(ADVERTISE_OFFER_CATALOG.entries())
+    .filter(([code]) => code.startsWith('rate_') || code === 'geo_sprint_1500')
+    .map(([, label]) => `[Selected: ${label}]`),
+  '[Selected: Agency 5-Slot Pack ($196/mo)]',
+  '[Selected: Agency 10-Slot Pack ($343/mo)]',
+  '[Selected: Tier 1 Mention ($49/mo)]',
+  '[Selected: Growth Exposure Pack ($199/mo)]',
+  '[Selected: Verified Challenger Pack ($499/qtr)]',
+  '[Selected: Co-Research Challenger ($999/qtr)]',
+  '[Selected: 7-Day GEO Citation Sprint ($1,500)]',
+  '[Selected: Verified Challenger GEO & TCO Pack - Standard ($499/qtr)]',
+  '[Selected: Verified Challenger GEO & TCO Pack - Co-Research ($999/qtr)]',
+  '[Selected: $1,500 7-Day GEO Citation Sprint (6 Verifiable Deliverables)]',
+]);
+
+function displayOffer({ sourcePage, note, offerCode }) {
+  if (!ADVERTISE_SOURCE_RX.test(sourcePage)) return null;
+  for (const label of DISPLAY_OFFERS) {
+    if (note !== label && !note.startsWith(label + ' ')) continue;
+    if (offerCode && label !== `[Selected: ${ADVERTISE_OFFER_CATALOG.get(offerCode)}]`) return null;
+    return label;
+  }
+  return null;
+}
+
 function classifyLeadNotification(leadRecord) {
   const tier = String(leadRecord?.packageTier || '').trim();
   const sourcePage = String(leadRecord?.sourcePage || '').trim().toLowerCase();
@@ -502,7 +529,7 @@ async function notifyLeadChannels(leadRecord, env, fetchImpl) {
       `Source Page: ${leadRecord.sourcePage}`,
       `Country: ${leadRecord.country || 'unknown'}`,
       `Note: ${leadRecord.note || '(none)'}`,
-      ...(classification.kind === 'advertise_inquiry'
+      ...(ADVERTISE_SOURCE_RX.test(leadRecord.sourcePage)
         ? ['WARNING: Inquiry only. Reconcile sourcePage + full note against rate card before invoicing; NEVER auto-invoice from packageTier alone.']
         : []),
     ].join('\n');
@@ -1257,7 +1284,8 @@ export function createHandler({ fetchImpl = fetch } = {}) {
           }
 
           if (ipReceiptTracker.size > 2000) ipReceiptTracker.clear();
-          ipReceiptTracker.set(ipHourKey, {
+          // An ad inquiry is not a directory submission and sends no founder receipt.
+          if (!ADVERTISE_SOURCE_RX.test(sourcePage)) ipReceiptTracker.set(ipHourKey, {
             sentCount: prevIpState.sentCount + (sendFounderReceipt && isFreeTier ? 1 : 0),
             domains: ipDomains,
           });
@@ -1290,7 +1318,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             !prevEmailState ||
             !alreadySentDomainReceipt ||
             nextStudioFlag !== studioReceiptAlreadySent;
-          if (emailStateChanged) {
+          if (emailStateChanged && !ADVERTISE_SOURCE_RX.test(sourcePage)) {
             await kvPutJson(
               env,
               emailStateKey,
@@ -1305,7 +1333,9 @@ export function createHandler({ fetchImpl = fetch } = {}) {
             );
           }
 
+          const selectedOffer = displayOffer(leadRecord);
           const summaryEntry = {
+            ...(selectedOffer ? { selectedOffer } : {}),
             leadId,
             receivedAt,
             workEmail,
@@ -1349,7 +1379,7 @@ export function createHandler({ fetchImpl = fetch } = {}) {
               liveAudit,
               receiptQueued: queueFounderReceipt(leadRecord, env),
               receiptMode,
-              submittedDomainsCount24h: combinedDomains.length,
+              submittedDomainsCount24h: ADVERTISE_SOURCE_RX.test(sourcePage) ? 0 : combinedDomains.length,
               message: isSubmitFlow && isFreeTier
                 ? 'Submission received for standard editorial review. No payment required.'
                 : 'Inquiry received. We will confirm scope and billing separately within 24 hours.',
