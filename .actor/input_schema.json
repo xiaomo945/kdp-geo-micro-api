@@ -11,6 +11,13 @@
       "enum": ["geo_audit", "article50_audit", "structured_extract", "kdp_preflight"],
       "default": "geo_audit"
     },
+    "domains": {
+      "title": "Target Domains (Quick Bulk List, e.g. stripe.com)",
+      "type": "array",
+      "description": "Optional list of plain domains or URLs (e.g. stripe.com, linear.app) to bulk-audit for /llms.txt Soft-404 traps, 6 AI crawler blocks, and JSON-LD Schema.",
+      "editor": "stringList",
+      "default": []
+    },
     "startUrls": {
       "title": "Target URLs (for geo_audit / article50_audit / structured_extract)",
       "type": "array",
@@ -19,11 +26,11 @@
       "default": [{ "url": "https://useaitools.me/" }]
     },
     "maxUrls": {
-      "title": "Max URLs per run",
+      "title": "Max URLs / Domains per run",
       "type": "integer",
-      "description": "Upper cap (1-100) on URLs processed in a single Pay-Per-Event Actor run.",
+      "description": "Upper cap (1-5000) on URLs or domains processed in a single Pay-Per-Event Actor run.",
       "minimum": 1,
-      "maximum": 100,
+      "maximum": 5000,
       "default": 25
     },
     "timeoutMs": {

@@ -241,6 +241,9 @@ export function parseRobotsTxt(robotsText, present) {
       allowsOaiSearchBot: true,
       allowsClaudeBot: true,
       allowsPerplexityBot: true,
+      allowsAnthropicAi: true,
+      allowsGoogleExtended: true,
+      blockedAiBots: [],
       explicitAllowedCrawlers: [],
     };
   }
@@ -249,16 +252,34 @@ export function parseRobotsTxt(robotsText, present) {
     ['OAI-SearchBot', 'oai-searchbot'],
     ['PerplexityBot', 'perplexitybot'],
     ['ClaudeBot', 'claudebot'],
+    ['anthropic-ai', 'anthropic-ai'],
+    ['Google-Extended', 'google-extended'],
   ];
   const explicitAllowedCrawlers = trackedBots
     .filter(([, key]) => isBotExplicitlyAllowed(robotsText, key))
     .map(([label]) => label);
+  const allowsGPTBot = !isBotDisallowed(robotsText, 'gptbot');
+  const allowsOaiSearchBot = !isBotDisallowed(robotsText, 'oai-searchbot');
+  const allowsClaudeBot = !isBotDisallowed(robotsText, 'claudebot');
+  const allowsPerplexityBot = !isBotDisallowed(robotsText, 'perplexitybot');
+  const allowsAnthropicAi = !isBotDisallowed(robotsText, 'anthropic-ai');
+  const allowsGoogleExtended = !isBotDisallowed(robotsText, 'google-extended');
+  const blockedAiBots = [];
+  if (!allowsGPTBot) blockedAiBots.push('GPTBot');
+  if (!allowsOaiSearchBot) blockedAiBots.push('OAI-SearchBot');
+  if (!allowsClaudeBot) blockedAiBots.push('ClaudeBot');
+  if (!allowsPerplexityBot) blockedAiBots.push('PerplexityBot');
+  if (!allowsAnthropicAi) blockedAiBots.push('anthropic-ai');
+  if (!allowsGoogleExtended) blockedAiBots.push('Google-Extended');
   return {
     present: true,
-    allowsGPTBot: !isBotDisallowed(robotsText, 'gptbot'),
-    allowsOaiSearchBot: !isBotDisallowed(robotsText, 'oai-searchbot'),
-    allowsClaudeBot: !isBotDisallowed(robotsText, 'claudebot'),
-    allowsPerplexityBot: !isBotDisallowed(robotsText, 'perplexitybot'),
+    allowsGPTBot,
+    allowsOaiSearchBot,
+    allowsClaudeBot,
+    allowsPerplexityBot,
+    allowsAnthropicAi,
+    allowsGoogleExtended,
+    blockedAiBots,
     explicitAllowedCrawlers,
   };
 }
@@ -389,13 +410,17 @@ export async function auditSiteGeo(
       : Promise.resolve(null),
   ]);
 
+  const llmsSoft404 = Boolean(checkLlmsTxt && llmsFetch && llmsFetch.response?.ok && isSoft404PlainText(llmsFetch));
   const llmsTxt = checkLlmsTxt
-    ? parseLlmsTxt(
-        llmsFetch?.text,
-        llmsFetch?.byteSize || 0,
-        llmsUrl,
-        Boolean(llmsFetch && llmsFetch.response.ok && !/text\/html/i.test(llmsFetch.response.headers.get('content-type') || ''))
-      )
+    ? {
+        ...parseLlmsTxt(
+          llmsFetch?.text,
+          llmsFetch?.byteSize || 0,
+          llmsUrl,
+          Boolean(llmsFetch && llmsFetch.response.ok && !llmsSoft404)
+        ),
+        soft404: llmsSoft404,
+      }
     : null;
 
   const robotsTxt = checkRobots
@@ -418,6 +443,8 @@ export async function auditSiteGeo(
       else recommendations.push('Add a top-level "# Site Name" H1 heading to /llms.txt.');
       if (llmsTxt.linkCount >= 3) score += 5;
       else recommendations.push('Include at least 3 Markdown resource links in /llms.txt for AI crawlers.');
+    } else if (llmsTxt.soft404) {
+      recommendations.push('Soft-404 detected: /llms.txt returned HTML instead of plain-text Markdown.');
     } else {
       recommendations.push('Missing /llms.txt (generate a compliant spec at https://useaitools.me/tools/llms-txt-generator/).');
     }
@@ -426,13 +453,10 @@ export async function auditSiteGeo(
   }
 
   if (checkRobots && robotsTxt) {
-    if (robotsTxt.allowsGPTBot && robotsTxt.allowsClaudeBot && robotsTxt.allowsPerplexityBot) {
+    const blocked = robotsTxt.blockedAiBots || [];
+    if (robotsTxt.allowsGPTBot && robotsTxt.allowsClaudeBot && robotsTxt.allowsPerplexityBot && robotsTxt.allowsOaiSearchBot) {
       score += 20;
     } else {
-      const blocked = [];
-      if (!robotsTxt.allowsGPTBot) blocked.push('GPTBot');
-      if (!robotsTxt.allowsClaudeBot) blocked.push('ClaudeBot');
-      if (!robotsTxt.allowsPerplexityBot) blocked.push('PerplexityBot');
       recommendations.push(`robots.txt blocks AI crawlers: ${blocked.join(', ')}.`);
     }
   } else {

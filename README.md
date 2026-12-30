@@ -1,6 +1,6 @@
-# AI-GEO, llms.txt, Structured Extract & KDP Preflight MCP Micro-API (`v1.2.0`)
+# AI Search & GEO Bulk Auditor (`llms.txt` Soft-404, 6 AI Bots, JSON-LD & KDP MCP)
 
-Zero-dependency **Cloudflare Workers**, **RapidAPI** (OpenAPI 3.1), **Apify Pay-Per-Event (`PPE`) Actor**, and **MCP-Ready** Micro-API for deterministic B2B AI-search readiness audits, clean structured metadata extraction, EU AI Act Article 50 verification, and Amazon KDP cover/bleed math.
+Zero-dependency **Apify Pay-Per-Event (`PPE`) Actor**, **Cloudflare Workers**, **RapidAPI** (OpenAPI 3.1), and **MCP-Ready** Micro-API for bulk B2B AI-search readiness audits (1 to 5,000 domains), `/llms.txt` HTML Soft-404 detection, 6-crawler `/robots.txt` auditing (`GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `PerplexityBot`, `anthropic-ai`, `Google-Extended`), JSON-LD Schema checks, EU AI Act Article 50 verification, and Amazon KDP cover/bleed math.
 
 - **Live Edge API (`v1.2.0`)**: [`https://api.useaitools.me`](https://api.useaitools.me)
 - **Live OpenAPI 3.1 Spec**: [`https://api.useaitools.me/openapi.yaml`](https://api.useaitools.me/openapi.yaml)

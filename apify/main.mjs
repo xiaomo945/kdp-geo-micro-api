@@ -29,15 +29,25 @@ export async function runApifyActor({ input, storageDir = path.resolve('storage'
   const ppe = createPpeBilling({ actorSdk: sdk });
   await ppe.charge('actor-start', 1);
 
-  const mode = payload.mode || (Array.isArray(payload.startUrls) ? 'geo_audit' : 'kdp_preflight');
-  const maxUrls = Math.max(1, Math.min(100, Number(payload.maxUrls) || 25));
+  const hasTargets = (Array.isArray(payload.startUrls) && payload.startUrls.length > 0) || (Array.isArray(payload.domains) && payload.domains.length > 0);
+  const mode = payload.mode || (hasTargets ? 'geo_audit' : 'kdp_preflight');
+  const maxUrls = Math.max(1, Math.min(5000, Number(payload.maxUrls) || 25));
   const timeoutMs = Math.max(500, Math.min(8000, Number(payload.timeoutMs) || 5000));
   const results = [];
 
   if (!ppe.isLimitReached()) {
     if (mode === 'geo_audit' || mode === 'article50_audit' || mode === 'structured_extract') {
-      const urls = (payload.startUrls || [])
-        .map((entry) => (typeof entry === 'string' ? entry : entry?.url))
+      const normalizeTarget = (entry) => {
+        const raw = typeof entry === 'string' ? entry.trim() : String(entry?.url || '').trim();
+        if (!raw) return null;
+        return /^https?:\/\//i.test(raw) ? raw : `https://${raw}/`;
+      };
+      const rawList = [
+        ...(Array.isArray(payload.domains) ? payload.domains : []),
+        ...(Array.isArray(payload.startUrls) ? payload.startUrls : []),
+      ];
+      const urls = rawList
+        .map(normalizeTarget)
         .filter(Boolean)
         .slice(0, maxUrls);
 
@@ -77,6 +87,9 @@ export async function runApifyActor({ input, storageDir = path.resolve('storage'
               mode: 'geo_audit',
               url: res.auditedUrl,
               verdict,
+              llmsTxtSoft404: Boolean(res.llmsTxt?.soft404),
+              blockedAiBots: res.robotsTxt?.blockedAiBots || [],
+              hasJsonLdSchema: Boolean((res.htmlSignals?.jsonLdTypes || []).length > 0),
               article50Detected: Boolean(res.article50?.detected),
               issues: res.recommendations,
               ...res,
