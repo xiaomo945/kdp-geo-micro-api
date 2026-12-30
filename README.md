@@ -2,8 +2,8 @@
 
 Zero-dependency **Cloudflare Workers**, **RapidAPI** (OpenAPI 3.1), **Apify Pay-Per-Event (`PPE`) Actor**, and **MCP-Ready** Micro-API for deterministic B2B AI-search readiness audits, clean structured metadata extraction, EU AI Act Article 50 verification, and Amazon KDP cover/bleed math.
 
-- **Live Edge API (`v1.2.0`)**: [`https://kdp-geo-micro-api.f76560453.workers.dev`](https://kdp-geo-micro-api.f76560453.workers.dev)
-- **Live OpenAPI 3.1 Spec**: [`https://kdp-geo-micro-api.f76560453.workers.dev/openapi.yaml`](https://kdp-geo-micro-api.f76560453.workers.dev/openapi.yaml)
+- **Live Edge API (`v1.2.0`)**: [`https://api.useaitools.me`](https://api.useaitools.me)
+- **Live OpenAPI 3.1 Spec**: [`https://api.useaitools.me/openapi.yaml`](https://api.useaitools.me/openapi.yaml)
 - **B2B Generator & References**: [`useaitools.me/tools/llms-txt-generator/`](https://useaitools.me/tools/llms-txt-generator/) · [`kdp.useaitools.net`](https://kdp.useaitools.net/) · [`useaiimage.com/article-50-ai-provenance/`](https://useaiimage.com/article-50-ai-provenance/)
 
 - **Apify Store & MCP URL**: [`https://apify.com/flyinghippo/kdp-geo-micro-api`](https://apify.com/flyinghippo/kdp-geo-micro-api)
