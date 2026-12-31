@@ -274,51 +274,32 @@ function isSafeFounderReceiptEmail(email) {
 }
 
 function buildFounderReceiptEmail(leadRecord) {
-  const audit = leadRecord.liveAudit || null;
-  const llmsLine = audit
-    ? audit.llmsTxtOk
-      ? `PASS (HTTP ${audit.llmsTxtStatus})`
-      : audit.llmsTxtSoft404
-        ? `FAIL (HTTP ${audit.llmsTxtStatus} Soft-404 HTML instead of Markdown)`
-        : audit.llmsTxtStatus > 0
-          ? `FAIL (HTTP ${audit.llmsTxtStatus})`
-          : 'UNREACHABLE (timeout >3.5s)'
-    : 'Not scanned';
-  const llmsFullLine = audit
-    ? audit.llmsFullTxtOk
-      ? `PASS (HTTP ${audit.llmsFullTxtStatus})`
-      : audit.llmsFullTxtSoft404
-        ? `FAIL (HTTP ${audit.llmsFullTxtStatus} Soft-404 HTML instead of Markdown)`
-        : 'FAIL (Missing /llms-full.txt deep AI context)'
-    : 'Not scanned';
-  const ldLine = audit
-    ? audit.hasJsonLd && audit.hasJsonLdGraph && audit.hasSoftwareAppSchema
-      ? 'PASS (JSON-LD @graph + SoftwareApplication verified)'
-      : audit.hasJsonLd
-        ? 'WARN (Incomplete JSON-LD: missing @graph or SoftwareApplication binding)'
-        : 'FAIL (Missing Schema.org JSON-LD @graph + SoftwareApplication)'
-    : 'Not scanned';
-  const pricingLine = audit
-    ? audit.hasSsrPricing && audit.hasOfferSchema
-      ? 'PASS (SSR pricing + Offer schema verified)'
-      : audit.hasSsrPricing
-        ? 'WARN (SSR pricing found, missing Offer schema)'
-        : 'FAIL (No explicit SSR pricing or Offer schema detected in raw HTML)'
-    : 'Not scanned';
-  const robotsLine = audit
-    ? audit.robotsBlockedCrawlers && audit.robotsBlockedCrawlers.length > 0
-      ? `FAIL (Blocks ${audit.robotsBlockedCrawlers.join(', ')})`
-      : audit.robotsExplicitAiAllow
-        ? 'PASS (Explicit AI crawler allowances verified)'
-        : 'WARN (Missing explicit Allow rules for GPTBot/OAI-SearchBot/PerplexityBot)'
-    : 'Not scanned';
-
-  const gapLines =
-    audit && Array.isArray(audit.gaps) && audit.gaps.length > 0
-      ? audit.gaps.map((g, i) => `  ${i + 1}. ${g}`).join('\n')
-      : '  None detected on initial 3.5s edge scan.';
-
-  const badgeAddOn = buildReceipt241BadgeAddOn(leadRecord);
+  const source = leadRecord.liveAudit;
+  const audit = source?.audited === false ? null : source;
+  const homeRead = Boolean(audit && audit.homepageStatus >= 200 && audit.homepageStatus < 300 && audit.homepageStatus !== 204);
+  const fileResult = (ok, soft404, status) => {
+    if (!audit || !status) return 'No response recorded';
+    if (soft404) return 'HTML returned instead of a text file';
+    return ok ? `Text file detected (HTTP ${status})` : `Text file not verified (HTTP ${status})`;
+  };
+  const llmsLine = fileResult(audit?.llmsTxtOk, audit?.llmsTxtSoft404, audit?.llmsTxtStatus);
+  const llmsFullLine = fileResult(audit?.llmsFullTxtOk, audit?.llmsFullTxtSoft404, audit?.llmsFullTxtStatus);
+  const unknownHome = 'Homepage unavailable for this check';
+  const ldLine = !homeRead ? unknownHome : audit.hasJsonLd
+    ? 'JSON-LD detected. SoftwareApplication ' + (audit.hasSoftwareAppSchema ? 'detected' : 'not detected')
+    : 'No JSON-LD detected in the initial HTML';
+  const pricingLine = !homeRead ? unknownHome : [
+    audit.hasSsrPricing ? 'Pricing text detected' : 'Pricing text not detected',
+    audit.hasOfferSchema ? 'Offer markup detected' : 'Offer markup not detected',
+  ].join(' / ');
+  const robotsLine = !audit ? 'Not checked'
+    : audit.robotsBlockedCrawlers?.length ? 'Restrictions reported for ' + audit.robotsBlockedCrawlers.join(', ')
+    : audit.robotsExplicitAiAllow ? 'Explicit allowances detected' : 'No explicit allowance confirmed. This alone does not mean access is blocked.';
+  const showScore = homeRead && !audit.timedOut && Number.isFinite(audit.score) && Boolean(audit.grade);
+  const scanNote = !homeRead ? 'No conclusion about homepage content is available. Your submission is still recorded.'
+    : audit.timedOut ? 'Part of this check timed out. Treat these observations as incomplete.'
+    : 'This check reads the initial homepage HTML. Prices on a separate page or loaded later can be missed. These signals do not establish search indexing or AI citations.';
+  const badgeAddOn = showScore ? buildReceipt241BadgeAddOn(leadRecord) : { textBlock: '', htmlBlock: '' };
   const isStudioBatch = leadRecord.receiptMode === 'studio_batch';
   const batchDomains =
     Array.isArray(leadRecord.submittedDomains24h) && leadRecord.submittedDomains24h.length > 0
@@ -327,7 +308,7 @@ function buildFounderReceiptEmail(leadRecord) {
 
   const subject = isStudioBatch && !PAID_ALERT_TIERS.has(leadRecord.packageTier)
     ? `Multi-tool submission received (${batchDomains.length} domains) + Studio Batch Pass options (${leadRecord.leadId})`
-    : `Submission received + live AI search check for ${leadRecord.domain} (${leadRecord.leadId})`;
+    : `Submission received for ${leadRecord.domain} (${leadRecord.leadId})`;
 
   const displayDomains =
     batchDomains.length > 10
@@ -359,16 +340,15 @@ function buildFounderReceiptEmail(leadRecord) {
     '',
     `Your submission on UseAITools.me is confirmed and logged in our editorial queue (Ref: ${leadRecord.leadId}).`,
     '',
-    `Live 3.5s AI Search & Citation Check for https://${leadRecord.domain}:`,
+    `Automated page check for https://${leadRecord.domain}:`,
     `- /llms.txt: ${llmsLine}`,
     `- /llms-full.txt: ${llmsFullLine}`,
     `- Schema.org JSON-LD: ${ldLine}`,
     `- SSR Pricing & Offer: ${pricingLine}`,
     `- robots.txt AI Crawlers: ${robotsLine}`,
-    audit ? `- Enterprise GEO Score: ${audit.score}/100 (Grade ${audit.grade})` : '',
+    showScore ? `- Site signal score: ${audit.score}/100 (Grade ${audit.grade})` : '',
     '',
-    'Detected gaps:',
-    gapLines,
+    scanNote,
     '',
     ...offerLinesText,
     '',
@@ -383,11 +363,6 @@ function buildFounderReceiptEmail(leadRecord) {
     .filter((line) => line !== undefined)
     .join('\n');
 
-  const htmlGapItems =
-    audit && Array.isArray(audit.gaps) && audit.gaps.length > 0
-      ? audit.gaps.map((g) => `<li style="margin:4px 0;">${escapeXml(g)}</li>`).join('')
-      : '<li>None detected on initial 3.5s edge scan.</li>';
-
   const offerBoxHtml = offerLinesText.map((line) => '<p>' + escapeXml(line) + '</p>').join('');
 
   const html = `<!doctype html>
@@ -397,17 +372,16 @@ function buildFounderReceiptEmail(leadRecord) {
     <p style="margin:0 0 12px;">Hi <strong>${escapeXml(leadRecord.domain)}</strong> team,</p>
     <p style="margin:0 0 14px;">Your submission on <strong>UseAITools.me</strong> is confirmed and logged in our editorial queue (Ref: <code>${escapeXml(leadRecord.leadId)}</code>).</p>
     <div style="padding:14px 16px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;margin-bottom:14px;font-size:13.5px;">
-      <div style="font-weight:700;margin-bottom:6px;">Live 3.5s AI Search &amp; Citation Check for https://${escapeXml(leadRecord.domain)}</div>
+      <div style="font-weight:700;margin-bottom:6px;">Automated page check for https://${escapeXml(leadRecord.domain)}</div>
       <div>&bull; <strong>/llms.txt:</strong> ${escapeXml(llmsLine)}</div>
       <div>&bull; <strong>/llms-full.txt:</strong> ${escapeXml(llmsFullLine)}</div>
       <div>&bull; <strong>Schema.org JSON-LD:</strong> ${escapeXml(ldLine)}</div>
       <div>&bull; <strong>SSR Pricing &amp; Offer:</strong> ${escapeXml(pricingLine)}</div>
       <div>&bull; <strong>robots.txt AI Crawlers:</strong> ${escapeXml(robotsLine)}</div>
-      ${audit ? `<div>&bull; <strong>Enterprise GEO Score:</strong> ${escapeXml(audit.score)}/100 (Grade ${escapeXml(audit.grade)})</div>` : ''}
+      ${showScore ? `<div>&bull; <strong>Site signal score:</strong> ${escapeXml(audit.score)}/100 (Grade ${escapeXml(audit.grade)})</div>` : ''}
     </div>
     <div style="font-size:13.5px;margin-bottom:14px;">
-      <strong>Detected gaps:</strong>
-      <ul style="margin:6px 0 0;padding-left:20px;">${htmlGapItems}</ul>
+      ${escapeXml(scanNote)}
     </div>
     ${offerBoxHtml}
     ${badgeAddOn.htmlBlock}
