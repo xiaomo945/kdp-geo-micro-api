@@ -316,6 +316,13 @@ function buildFounderReceiptEmail(leadRecord) {
       : batchDomains.join(', ');
 
   const paidRequest = PAID_ALERT_TIERS.has(leadRecord.packageTier);
+  const priorityUpgradeUrl = `https://useaitools.me/submit/?lead=${encodeURIComponent(leadRecord.leadId)}&d=${encodeURIComponent(leadRecord.domain)}`;
+  const priorityUpgradeText = paidRequest
+    ? ''
+    : `Optional priority upgrade (skip the 14-30 business day free queue): ${priorityUpgradeUrl} ($49 One-Time 24-48h Review or $99 30-Day Category Top-3 Featured, fixed term, self-serve checkout).`;
+  const priorityUpgradeHtml = paidRequest
+    ? ''
+    : `<p style="margin:10px 0 0;font-size:13.5px;">Optional priority upgrade (skip the 14-30 business day free queue): <a href="${escapeXml(priorityUpgradeUrl)}" style="color:#047857;font-weight:600;">${escapeXml(priorityUpgradeUrl)}</a> ($49 One-Time 24-48h Review or $99 30-Day Category Top-3 Featured, fixed term, self-serve checkout).</p>`;
   const closing = paidRequest
     ? 'Your request is recorded. This is not a payment confirmation. We will confirm scope and billing separately.'
     : 'No action needed if you prefer to remain in the standard free editorial queue.';
@@ -351,6 +358,7 @@ function buildFounderReceiptEmail(leadRecord) {
     scanNote,
     '',
     ...offerLinesText,
+    ...(priorityUpgradeText ? ['', priorityUpgradeText] : []),
     '',
     badgeAddOn.textBlock,
     '',
@@ -384,6 +392,7 @@ function buildFounderReceiptEmail(leadRecord) {
       ${escapeXml(scanNote)}
     </div>
     ${offerBoxHtml}
+    ${priorityUpgradeHtml}
     ${badgeAddOn.htmlBlock}
     <p style="margin:16px 0 0;font-size:13px;color:#475569;">${escapeXml(closing)}<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
   </div>

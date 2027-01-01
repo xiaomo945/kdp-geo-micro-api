@@ -40,8 +40,13 @@ for(const [i,[name,tier,status,enabled]] of cases.entries()){
   if(tier==='custom')assert.match(reply.message,/No payment required/);
   if(queue)for(const text of [mails[0].text,mails[0].html]){
     assert.doesNotMatch(text,/4-hour express|#1 Category|5-placement/);
-    if(tier==='custom')assert.match(text,/24-48 hours/);
-    else {assert.match(text,/not a payment confirmation/);assert.doesNotMatch(text,/Reply |prefer to remain/)}
+    if(tier==='custom'){
+      assert.match(text,/24-48 hours/);
+      assert.ok(text.includes(`https://useaitools.me/submit/?lead=${encodeURIComponent(reply.leadId)}&amp;d=receipt`) || text.includes(`https://useaitools.me/submit/?lead=${encodeURIComponent(reply.leadId)}&d=receipt`));
+      assert.match(text,/\$49 One-Time 24-48h Review or \$99 30-Day Category Top-3 Featured, fixed term, self-serve checkout/);
+      assert.doesNotMatch(text,/PayPal|Permanent|Lifetime|Forever|Perpetual|Creem|SEO Backlink|\u2014|\u2013/i);
+    }
+    else {assert.match(text,/not a payment confirmation/);assert.doesNotMatch(text,/Reply |prefer to remain|Optional priority upgrade/)}
   }
  });
 }
