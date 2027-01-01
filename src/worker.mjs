@@ -307,7 +307,7 @@ function buildFounderReceiptEmail(leadRecord) {
       : [leadRecord.domain];
 
   const subject = isStudioBatch && !PAID_ALERT_TIERS.has(leadRecord.packageTier)
-    ? `Multi-tool submission received (${batchDomains.length} domains) + Studio Batch Pass options (${leadRecord.leadId})`
+    ? `Multi-tool submission received (${batchDomains.length} domains) (${leadRecord.leadId})`
     : `Submission received for ${leadRecord.domain} (${leadRecord.leadId})`;
 
   const displayDomains =
@@ -316,30 +316,14 @@ function buildFounderReceiptEmail(leadRecord) {
       : batchDomains.join(', ');
 
   const paidRequest = PAID_ALERT_TIERS.has(leadRecord.packageTier);
-  const priorityUpgradeUrl = `https://useaitools.me/submit/?lead=${encodeURIComponent(leadRecord.leadId)}&d=${encodeURIComponent(leadRecord.domain)}`;
-  const priorityUpgradeText = paidRequest
-    ? ''
-    : `Optional priority upgrade (skip the 14-30 business day free queue): ${priorityUpgradeUrl} ($49 One-Time 24-48h Review or $99 30-Day Category Top-3 Featured, fixed term, self-serve checkout).`;
-  const priorityUpgradeHtml = paidRequest
-    ? ''
-    : `<p style="margin:10px 0 0;font-size:13.5px;">Optional priority upgrade (skip the 14-30 business day free queue): <a href="${escapeXml(priorityUpgradeUrl)}" style="color:#047857;font-weight:600;">${escapeXml(priorityUpgradeUrl)}</a> ($49 One-Time 24-48h Review or $99 30-Day Category Top-3 Featured, fixed term, self-serve checkout).</p>`;
   const closing = paidRequest
     ? 'Your request is recorded. This is not a payment confirmation. We will confirm scope and billing separately.'
-    : 'No action needed if you prefer to remain in the standard free editorial queue.';
-  const offerLinesText = paidRequest ? [] : isStudioBatch
-    ? [
-        'Submissions associated with this email in the last 24 hours: ' + displayDomains,
-        'Optional studio plans, subject to eligibility and availability:',
-        'Reply "149" for up to 5 tools ($149/yr, 12-month term).',
-        'Reply "249" for up to 10 tools ($249/yr, 12-month term).',
-        'Reply "399" for up to 15 tools ($399/yr, 12-month term).',
-        'Request a written scope first. Billing options include formal PDF Invoice, Payoneer, or corporate card link.',
-      ]
+    : '';
+  const offerLinesText = paidRequest
+    ? []
     : [
-        'Standard review is free and normally takes 14-30 business days.',
-        'Reply "49" for a one-time $49 Fast-Track Review in 24-48 hours. Full refund if not approved.',
-        'Reply "199" to ask about the $199 homepage Spotlight for 30 days, subject to availability.',
-        'We can send a formal PDF invoice after confirming the scope. Neither option guarantees search rankings or AI citations.',
+        ...(isStudioBatch ? ['Submissions associated with this email in the last 24 hours: ' + displayDomains] : []),
+        'Your submission stays in the free editorial queue (14-30 business days). No reply or payment is needed. If you have a launch date, a $49 priority review gives you an editorial decision within two business days. Publication is not guaranteed. If we decline the submission, we refund the full fee. Review options: https://useaitools.me/submit/',
       ];
 
   const text = [
@@ -358,11 +342,9 @@ function buildFounderReceiptEmail(leadRecord) {
     scanNote,
     '',
     ...offerLinesText,
-    ...(priorityUpgradeText ? ['', priorityUpgradeText] : []),
     '',
     badgeAddOn.textBlock,
-    '',
-    closing,
+    ...(closing ? ['', closing] : []),
     '',
     'Best regards,',
     'UseAITools.me Editorial Desk',
@@ -392,9 +374,8 @@ function buildFounderReceiptEmail(leadRecord) {
       ${escapeXml(scanNote)}
     </div>
     ${offerBoxHtml}
-    ${priorityUpgradeHtml}
     ${badgeAddOn.htmlBlock}
-    <p style="margin:16px 0 0;font-size:13px;color:#475569;">${escapeXml(closing)}<br/>UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
+    <p style="margin:16px 0 0;font-size:13px;color:#475569;">${closing ? escapeXml(closing) + '<br/>' : ''}UseAITools.me Editorial Desk &middot; <a href="https://useaitools.me/submit/" style="color:#047857;">https://useaitools.me/submit/</a></p>
   </div>
 </body>
 </html>`;

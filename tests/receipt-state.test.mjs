@@ -38,15 +38,14 @@ for(const [i,[name,tier,status,enabled]] of cases.entries()){
   assert.equal(events[0].event, !queue?'lead_receipt_skipped':status===0?'lead_resend_error':status===429?'lead_resend_non_2xx':'lead_resend_accepted');
   assert.doesNotMatch(JSON.stringify(events),/@|mock-not-live|private_address|receipt\d\.ai/);
   if(tier==='custom')assert.match(reply.message,/No payment required/);
+  if(queue)for(const text of [mails[0].subject,mails[0].text,mails[0].html]){
+    assert.doesNotMatch(text,/4-hour express|#1 Category|5-placement|Studio Batch Pass|Reply "|24-48|Spotlight|Featured|\$99|\$199|\$149|\$249|\$399|Payoneer|PayPal|Creem|Permanent|Lifetime|Forever|Perpetual|\u2014|\u2013/i);
+  }
   if(queue)for(const text of [mails[0].text,mails[0].html]){
-    assert.doesNotMatch(text,/4-hour express|#1 Category|5-placement/);
     if(tier==='custom'){
-      assert.match(text,/24-48 hours/);
-      assert.ok(text.includes(`https://useaitools.me/submit/?lead=${encodeURIComponent(reply.leadId)}&amp;d=receipt`) || text.includes(`https://useaitools.me/submit/?lead=${encodeURIComponent(reply.leadId)}&d=receipt`));
-      assert.match(text,/\$49 One-Time 24-48h Review or \$99 30-Day Category Top-3 Featured, fixed term, self-serve checkout/);
-      assert.doesNotMatch(text,/PayPal|Permanent|Lifetime|Forever|Perpetual|Creem|SEO Backlink|\u2014|\u2013/i);
+      assert.ok(text.includes('Your submission stays in the free editorial queue (14-30 business days). No reply or payment is needed. If you have a launch date, a $49 priority review gives you an editorial decision within two business days. Publication is not guaranteed. If we decline the submission, we refund the full fee. Review options: https://useaitools.me/submit/'));
     }
-    else {assert.match(text,/not a payment confirmation/);assert.doesNotMatch(text,/Reply |prefer to remain|Optional priority upgrade/)}
+    else {assert.match(text,/not a payment confirmation/);assert.doesNotMatch(text,/Reply |prefer to remain|Optional priority upgrade|14-30 business days|\$49 priority review/)}
   }
  });
 }
