@@ -31,6 +31,7 @@ test('GET /health and /openapi.yaml match repo openapi.yaml exactly', async () =
   assert.equal(hJson.ok, true);
   assert.ok(hJson.endpoints.includes('POST /v1/geo/audit-url'));
   assert.ok(hJson.endpoints.includes('POST /v1/geo/article50-audit'));
+  assert.equal(hJson.endpoints.some((e) => e.includes('/v1/admin/')), false);
 
   const resYaml = await worker.fetch(new Request('https://api.example.com/openapi.yaml'));
   assert.equal(resYaml.status, 200);
